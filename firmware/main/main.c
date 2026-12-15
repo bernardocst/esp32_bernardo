@@ -46,6 +46,8 @@ static const app_t *const APPS[] = {
 void settings_selftest_page(int page); // apps/settings, self-test builds only
 void recorder_selftest(int ms);         // apps/recorder, self-test builds only
 
+static bool s_wifi_was_on, s_ble_was_on;
+
 // Phase 1: open and close every app twice. Phase 2: the control panel, then
 // every Settings page.
 static void selftest_step(lv_timer_t *t)
@@ -67,16 +69,29 @@ static void selftest_step(lv_timer_t *t)
     } else if (step == panel_end + pages + 1) {
         app_close();
     } else if (step == panel_end + pages + 2) {
+        // Remember the user's radio settings; the test must leave them as it found them
+        s_wifi_was_on = sysconf_get()->wifi_on;
+        s_ble_was_on = sysconf_get()->ble_on;
         net_set_enabled(true);
         ble_link_set_enabled(true);
-    } else if (step == panel_end + pages + 5) {
+    } else if (step == panel_end + pages + 4) {
         net_set_enabled(false);
-        ble_link_set_enabled(false);
-    } else if (step < panel_end + pages + 7) {
+    } else if (step == panel_end + pages + 5) {
+        // What Settings does when Wi-Fi is switched on: start, then scan at once.
+        // The scan must not stop the reconnect to the saved network.
+        net_set_enabled(true);
+        net_scan();
+    } else if (step == panel_end + pages + 12) {
+        ESP_LOGI("selftest", "Wi-Fi after off/on + scan: %s %s (saved network: \"%s\")",
+                 net_state() == NET_CONNECTED ? "connected" : net_state() == NET_CONNECTING ? "connecting" : "NOT connected",
+                 net_ip(), net_ssid());
+        net_set_enabled(s_wifi_was_on);
+        ble_link_set_enabled(s_ble_was_on);
+    } else if (step < panel_end + pages + 14) {
         // let the radios settle
-    } else if (step == panel_end + pages + 7) {
+    } else if (step == panel_end + pages + 14) {
         recorder_selftest(2000); // blocks the UI for 2 s; fine in a self-test
-    } else if (step < panel_end + pages + 10) {
+    } else if (step < panel_end + pages + 17) {
         // playback of the recording
     } else {
         ESP_LOGI("selftest", "DONE  internal=%u psram=%u min_internal=%u",

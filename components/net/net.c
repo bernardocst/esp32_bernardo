@@ -18,6 +18,8 @@ static const char *TAG = "net";
 static volatile net_state_t s_state = NET_OFF;
 static bool s_started, s_switching, s_sntp_ready;
 static volatile bool s_scanning, s_time_synced;
+// The driver can't scan and connect at once, so one waits for the other
+static bool s_connect_after_scan, s_scan_after_connect;
 static char s_ssid[33], s_ip[16], s_error[40];
 static int s_retries;
 static esp_timer_handle_t s_retry_timer;
@@ -58,12 +60,38 @@ static bool have_saved(void)
     return true;
 }
 
+static void start_connect(void)
+{
+    if (s_scanning) {
+        s_connect_after_scan = true;
+    } else {
+        esp_wifi_connect();
+    }
+}
+
+static void start_scan(void)
+{
+    s_scanning = true;
+    if (esp_wifi_scan_start(NULL, false) != ESP_OK) {
+        s_scanning = false;
+    }
+}
+
+// A connection attempt has ended, either way: run a scan that was waiting
+static void connect_finished(void)
+{
+    if (s_scan_after_connect) {
+        s_scan_after_connect = false;
+        start_scan();
+    }
+}
+
 static void connect_saved(void)
 {
     if (have_saved()) {
         s_state = NET_CONNECTING;
         s_error[0] = '\0';
-        esp_wifi_connect();
+        start_connect();
     } else {
         s_state = NET_IDLE;
     }
@@ -72,7 +100,7 @@ static void connect_saved(void)
 static void retry(void *arg)
 {
     if (s_started && s_state == NET_CONNECTING) {
-        esp_wifi_connect();
+        start_connect();
     }
 }
 
@@ -166,6 +194,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             } else {
                 s_state = NET_IDLE;
                 strlcpy(s_error, reason_text(e->reason), sizeof(s_error));
+                connect_finished();
             }
             ESP_LOGI(TAG, "Disconnected, reason %d", e->reason);
             break;
@@ -173,6 +202,12 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         case WIFI_EVENT_SCAN_DONE:
             collect_scan();
             s_scanning = false;
+            if (s_connect_after_scan) {
+                s_connect_after_scan = false;
+                if (s_started && s_state == NET_CONNECTING) {
+                    esp_wifi_connect();
+                }
+            }
             break;
         default:
             break;
@@ -185,6 +220,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         s_error[0] = '\0';
         ESP_LOGI(TAG, "Connected to %s, IP %s", s_ssid, s_ip);
         net_sync_time();
+        connect_finished();
     }
 }
 
@@ -268,6 +304,7 @@ void net_set_enabled(bool on)
         s_state = NET_OFF;
         s_ip[0] = '\0';
         s_scanning = false;
+        s_connect_after_scan = s_scan_after_connect = false;
         unload_driver(); // it holds ~35 KB of internal RAM
     }
 }
@@ -298,20 +335,16 @@ void net_scan(void)
         return;
     }
     if (s_state == NET_CONNECTING) {
-        // A scan can't run while the driver is trying to connect
-        esp_timer_stop(s_retry_timer);
-        s_retries = MAX_RETRIES;
-        esp_wifi_disconnect();
+        // Don't interrupt a connection (e.g. to the saved network): scan after it
+        s_scan_after_connect = true;
+        return;
     }
-    s_scanning = true;
-    if (esp_wifi_scan_start(NULL, false) != ESP_OK) {
-        s_scanning = false;
-    }
+    start_scan();
 }
 
 bool net_scanning(void)
 {
-    return s_scanning;
+    return s_scanning || s_scan_after_connect;
 }
 
 int net_networks(net_ap_t *out, int max)
@@ -344,7 +377,7 @@ void net_connect(const char *ssid, const char *password)
     s_error[0] = '\0';
     s_retries = 0;
     s_state = NET_CONNECTING;
-    esp_wifi_connect();
+    start_connect();
 }
 
 void net_forget(void)
