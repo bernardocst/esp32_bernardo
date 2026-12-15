@@ -39,10 +39,13 @@ components/
                        screen sleep, control panel
   launcher/            the home screen
   sysconf/             settings saved in flash, time zones, system time
+  storage/             microSD card (mounted at /sdcard, never formatted)
+  ui_kit/              shared list/row widgets for app pages
   net/                 Wi-Fi and internet time (SNTP)
   ble_link/            Bluetooth LE: name and battery service
   board_extras/        RTC, battery gauge, IMU, power off (not in the Waveshare BSP)
-  sfx/                 synthesiser for the speaker, master volume
+  sfx/                 speaker: synthesiser, WAV playback from flash or SD, volume
+assets/                startup sound (tools/convert-sound.py makes the WAV)
 ```
 
 | App | What it shows |
@@ -52,6 +55,8 @@ components/
 | Paint | Finger painting on a full-screen canvas in PSRAM |
 | Level | Bubble level from the accelerometer |
 | Sounds | Note pads and a tune through the speaker |
+| Recorder | Records from the microphones to the SD card (WAV) and plays recordings back |
+| Files | Browses the SD card: play WAV files, read text files, delete files |
 | Hello | Tap counter and an edge ring that sets brightness |
 | Settings | Wi-Fi, Bluetooth, sound, display, time zone and clock, device info, restart / power off |
 

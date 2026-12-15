@@ -17,6 +17,8 @@ extern const app_t app_level;
 extern const app_t app_soundboard;
 extern const app_t app_hello;
 extern const app_t app_settings;
+extern const app_t app_files;
+extern const app_t app_recorder;
 
 static const app_t *const APPS[] = {
     &app_tiltrush,
@@ -24,6 +26,8 @@ static const app_t *const APPS[] = {
     &app_paint,
     &app_level,
     &app_soundboard,
+    &app_recorder,
+    &app_files,
     &app_hello,
     &app_settings,
 };
@@ -40,6 +44,7 @@ static const app_t *const APPS[] = {
 #include "esp_log.h"
 
 void settings_selftest_page(int page); // apps/settings, self-test builds only
+void recorder_selftest(int ms);         // apps/recorder, self-test builds only
 
 // Phase 1: open and close every app twice. Phase 2: the control panel, then
 // every Settings page.
@@ -69,6 +74,10 @@ static void selftest_step(lv_timer_t *t)
         ble_link_set_enabled(false);
     } else if (step < panel_end + pages + 7) {
         // let the radios settle
+    } else if (step == panel_end + pages + 7) {
+        recorder_selftest(2000); // blocks the UI for 2 s; fine in a self-test
+    } else if (step < panel_end + pages + 10) {
+        // playback of the recording
     } else {
         ESP_LOGI("selftest", "DONE  internal=%u psram=%u min_internal=%u",
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -77,9 +86,10 @@ static void selftest_step(lv_timer_t *t)
         lv_timer_delete(t);
         return;
     }
-    ESP_LOGI("selftest", "step %u  internal=%u psram=%u", (unsigned)step,
+    ESP_LOGI("selftest", "step %u  internal=%u psram=%u min_internal=%u", (unsigned)step,
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
     step++;
 }
 #endif

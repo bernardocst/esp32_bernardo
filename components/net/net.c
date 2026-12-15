@@ -190,19 +190,22 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 
 // ---------------------------------------------------------------- public
 
-// The Wi-Fi driver takes internal RAM, so it is only loaded the first time
-// Wi-Fi is turned on.
+// The Wi-Fi driver takes internal RAM, so it is loaded when Wi-Fi is turned
+// on and unloaded when it is turned off.
 static bool s_driver;
+static esp_netif_t *s_netif;
 
 static bool ensure_driver(void)
 {
     if (s_driver) {
         return true;
     }
-    esp_netif_create_default_wifi_sta();
+    s_netif = esp_netif_create_default_wifi_sta();
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     if (esp_wifi_init(&cfg) != ESP_OK) {
         ESP_LOGE(TAG, "Wi-Fi init failed");
+        esp_netif_destroy_default_wifi(s_netif);
+        s_netif = NULL;
         return false;
     }
     esp_wifi_set_storage(WIFI_STORAGE_FLASH);
@@ -212,6 +215,19 @@ static bool ensure_driver(void)
     s_driver = true;
     have_saved();
     return true;
+}
+
+static void unload_driver(void)
+{
+    if (!s_driver) {
+        return;
+    }
+    esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event);
+    esp_event_handler_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event);
+    esp_wifi_deinit();
+    esp_netif_destroy_default_wifi(s_netif);
+    s_netif = NULL;
+    s_driver = false;
 }
 
 void net_init(void)
@@ -252,6 +268,7 @@ void net_set_enabled(bool on)
         s_state = NET_OFF;
         s_ip[0] = '\0';
         s_scanning = false;
+        unload_driver(); // it holds ~35 KB of internal RAM
     }
 }
 
@@ -332,6 +349,7 @@ void net_connect(const char *ssid, const char *password)
 
 void net_forget(void)
 {
+    const bool was_loaded = s_driver;
     if (!ensure_driver()) {
         return;
     }
@@ -347,6 +365,8 @@ void net_forget(void)
     s_error[0] = '\0';
     if (s_started) {
         s_state = NET_IDLE;
+    } else if (!was_loaded) {
+        unload_driver(); // only loaded to clear the saved network
     }
 }
 

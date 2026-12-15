@@ -11,6 +11,7 @@
 #include "nvs_flash.h"
 #include "panel.h"
 #include "sfx.h"
+#include "storage.h"
 #include "sysconf.h"
 
 // The top (PWR) button is not on a GPIO: the board reads it through the
@@ -135,6 +136,7 @@ void app_core_init(void)
     display_start();
     bsp_display_brightness_set(sysconf_get()->brightness);
 
+    storage_init();
     net_init();
     ble_link_init();
     ESP_LOGI(TAG, "Ready, %u KB internal RAM free", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));

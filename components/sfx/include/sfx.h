@@ -3,6 +3,7 @@
 // calling sfx_play() never blocks the UI.
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
@@ -34,6 +35,17 @@ esp_err_t sfx_init(int volume_percent);
 // Plays a WAV file held in memory or flash (e.g. EMBED_FILES): PCM, mono,
 // 16-bit, 22050 Hz. tools/convert-sound.py converts any audio file to that.
 void sfx_play_wav(const uint8_t *wav, size_t size, int priority);
+
+// Streams a WAV file (e.g. from the SD card): 16-bit PCM, mono or stereo, any
+// rate from 4 to 48 kHz. Cut off by later sounds like any other.
+void sfx_play_file(const char *path, int priority);
+bool sfx_file_playing(void);
+void sfx_file_progress(uint32_t *pos_ms, uint32_t *len_ms);
+// Length and format of a playable WAV file; false if it can't be played.
+bool sfx_wav_info(const char *path, uint32_t *len_ms, int *rate, int *channels);
+
+// Stops whatever is playing.
+void sfx_stop(void);
 
 // Master volume for everything played, 0-100 (0 mutes the codec).
 void sfx_set_volume(int volume_percent);
