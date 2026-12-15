@@ -1,30 +1,107 @@
-#include <sys/time.h>
+#include <stdlib.h>
 #include "app_core.h"
+#include "ble_link.h"
 #include "board_extras.h"
 #include "bsp/esp32_s3_touch_amoled_1_75.h"
+#include "bsp/touch.h"
 #include "driver/gpio.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "net.h"
 #include "nvs_flash.h"
+#include "panel.h"
 #include "sfx.h"
+#include "sysconf.h"
 
-// Home is the top (PWR) button. It is not on a GPIO: the board reads it through
-// the TCA9554 IO expander, pin EXIO4. Its resting level is sampled at boot, so
+// The top (PWR) button is not on a GPIO: the board reads it through the
+// TCA9554 IO expander, pin EXIO4. Its resting level is sampled at boot, so
 // either polarity works. A long hold still powers the board off (that is the
-// AXP2101 PMIC's own behaviour). If the expander can't be read, the BOOT
-// button (GPIO0, active low) is used instead.
+// AXP2101 PMIC's own behaviour). The bottom (BOOT) button is GPIO0, active low.
+// If the expander can't be read, BOOT becomes the home button.
 #define HOME_EXIO IO_EXPANDER_PIN_NUM_4
-#define FALLBACK_GPIO GPIO_NUM_0
+#define BOOT_GPIO GPIO_NUM_0
 #define MAX_TIMERS 8
+#define POLL_MS 20
+
+// Edge gestures: start within EDGE px of the rim, travel SWIPE px, mostly straight
+#define EDGE 44
+#define SWIPE 70
 
 static const char *TAG = "app_core";
 
 static lv_obj_t *s_home;
-static void (*s_on_home)(void);
+static void (*s_on_home)(const app_t *closed);
 static const app_t *s_app;
+static const app_t *s_settings;
 static lv_timer_t *s_timers[MAX_TIMERS];
 static int s_timer_count;
 static esp_io_expander_handle_t s_expander;
 static uint32_t s_home_idle;
+static lv_indev_t *s_touch;
+static bool s_asleep;
+static lv_obj_t *s_shield;
+
+static const sfx_note_t SND_SWIPE[] = {{900, 1500, 40, 60, SFX_SQUARE}};
+
+// ---------------------------------------------------------------- display
+
+// Same steps as bsp_display_start(), but with the LVGL draw buffers in internal
+// RAM. The BSP puts two 50-line buffers in PSRAM, which makes the SPI driver
+// allocate a 46 KB internal DMA bounce buffer for every frame; once Wi-Fi has
+// fragmented internal RAM that allocation fails and frames are dropped. Two
+// 24-line internal buffers (22 KB each) are allocated once and sent directly.
+#define DRAW_LINES 24
+
+static void round_to_even(lv_event_t *e)
+{
+    // The CO5300 needs areas that start on even and end on odd coordinates
+    lv_area_t *a = lv_event_get_param(e);
+    a->x1 &= ~1;
+    a->y1 &= ~1;
+    a->x2 |= 1;
+    a->y2 |= 1;
+}
+
+static void display_start(void)
+{
+    const esp_lv_adapter_config_t adapter = ESP_LV_ADAPTER_DEFAULT_CONFIG();
+    ESP_ERROR_CHECK(esp_lv_adapter_init(&adapter));
+
+    const bsp_display_config_t panel_cfg = {
+        .max_transfer_sz = BSP_LCD_H_RES * DRAW_LINES * BSP_LCD_BITS_PER_PIXEL / 8,
+    };
+    esp_lcd_panel_handle_t panel;
+    esp_lcd_panel_io_handle_t io;
+    ESP_ERROR_CHECK(bsp_display_new(&panel_cfg, &panel, &io));
+
+    const esp_lv_adapter_display_config_t disp_cfg = {
+        .panel = panel,
+        .panel_io = io,
+        .profile = {
+            .interface = ESP_LV_ADAPTER_PANEL_IF_OTHER,
+            .rotation = ESP_LV_ADAPTER_ROTATE_0,
+            .hor_res = BSP_LCD_H_RES,
+            .ver_res = BSP_LCD_V_RES,
+            .buffer_height = DRAW_LINES,
+            .use_psram = false,
+            .require_double_buffer = true,
+        },
+        .tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_NONE,
+    };
+    lv_display_t *disp = esp_lv_adapter_register_display(&disp_cfg);
+    assert(disp);
+    lv_display_add_event_cb(disp, round_to_even, LV_EVENT_INVALIDATE_AREA, NULL);
+
+    const bsp_display_cfg_t touch_cfg = {.touch_flags = {.swap_xy = 0, .mirror_x = 1, .mirror_y = 1}};
+    esp_lcd_touch_handle_t tp;
+    ESP_ERROR_CHECK(bsp_touch_new(&touch_cfg, &tp));
+    const esp_lv_adapter_touch_config_t touch = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, tp);
+    esp_lv_adapter_register_touch(&touch);
+
+    ESP_ERROR_CHECK(esp_lv_adapter_start());
+}
+
+// ---------------------------------------------------------------- init
 
 void app_core_init(void)
 {
@@ -35,12 +112,8 @@ void app_core_init(void)
     }
 
     board_extras_init(bsp_i2c_get_handle());
-    struct tm tm;
-    if (board_rtc_get(&tm) == ESP_OK && tm.tm_year >= 125) {
-        struct timeval tv = {.tv_sec = mktime(&tm)};
-        settimeofday(&tv, NULL);
-    }
-    if (sfx_init(70) != ESP_OK) {
+    sysconf_init();
+    if (sfx_init(sysconf_get()->volume) != ESP_OK) {
         ESP_LOGW(TAG, "Speaker not available");
     }
 
@@ -51,18 +124,114 @@ void app_core_init(void)
     } else {
         s_expander = NULL;
         ESP_LOGW(TAG, "IO expander not available, using BOOT as the home button");
-        const gpio_config_t btn = {
-            .pin_bit_mask = 1ULL << FALLBACK_GPIO,
-            .mode = GPIO_MODE_INPUT,
-            .pull_up_en = GPIO_PULLUP_ENABLE,
-        };
-        gpio_config(&btn);
     }
+    const gpio_config_t btn = {
+        .pin_bit_mask = 1ULL << BOOT_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    gpio_config(&btn);
 
-    bsp_display_start();
+    display_start();
+    bsp_display_brightness_set(sysconf_get()->brightness);
+
+    net_init();
+    ble_link_init();
+    ESP_LOGI(TAG, "Ready, %u KB internal RAM free", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
 }
 
-static bool home_pressed(void)
+// ---------------------------------------------------------------- screen sleep
+
+static void delete_shield(void)
+{
+    if (s_shield) {
+        lv_obj_delete_async(s_shield);
+        s_shield = NULL;
+    }
+}
+
+static void wake(void)
+{
+    if (!s_asleep) {
+        return;
+    }
+    s_asleep = false;
+    bsp_display_brightness_set(sysconf_get()->brightness);
+    lv_display_trigger_activity(NULL);
+    ESP_LOGI(TAG, "Screen on");
+}
+
+// While asleep an invisible object covers everything, so the touch that wakes
+// the screen is not also a tap on whatever is underneath.
+static void shield_event(lv_event_t *e)
+{
+    const lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        wake();
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        delete_shield();
+    }
+}
+
+static void sleep_screen(void)
+{
+    if (s_asleep) {
+        return;
+    }
+    panel_close();
+    s_asleep = true;
+    bsp_display_brightness_set(0);
+    if (!s_shield) {
+        s_shield = lv_obj_create(lv_layer_sys());
+        lv_obj_remove_style_all(s_shield);
+        lv_obj_set_size(s_shield, LV_PCT(100), LV_PCT(100));
+        lv_obj_add_flag(s_shield, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(s_shield, shield_event, LV_EVENT_ALL, NULL);
+    }
+    ESP_LOGI(TAG, "Screen off");
+}
+
+static void check_sleep(void)
+{
+    const int timeout = sysconf_get()->screen_timeout;
+    if (s_asleep || timeout <= 0 || (s_app && s_app->keep_awake)) {
+        return;
+    }
+    if (lv_display_get_inactive_time(NULL) > (uint32_t)timeout * 1000) {
+        sleep_screen();
+    }
+}
+
+// ---------------------------------------------------------------- actions
+
+static void ui_sound(const sfx_note_t *n, size_t count)
+{
+    if (sysconf_get()->ui_sounds) {
+        sfx_play(n, count, 0);
+    }
+}
+
+static void go_back(void)
+{
+    if (panel_is_open()) {
+        panel_close();
+    } else if (s_app && !(s_app->back && s_app->back())) {
+        app_close();
+    }
+}
+
+static void go_home(void)
+{
+    if (panel_is_open()) {
+        panel_close();
+    } else if (s_app) {
+        app_close();
+    }
+}
+
+// ---------------------------------------------------------------- buttons
+
+static bool home_down(void)
 {
     if (s_expander) {
         uint32_t level = 0;
@@ -71,28 +240,151 @@ static bool home_pressed(void)
         }
         return level != s_home_idle;
     }
-    return gpio_get_level(FALLBACK_GPIO) == 0;
+    return gpio_get_level(BOOT_GPIO) == 0;
 }
 
-static void poll_home(lv_timer_t *t)
+static bool panel_button_down(void)
+{
+    return s_expander && gpio_get_level(BOOT_GPIO) == 0;
+}
+
+static void poll_buttons(void)
+{
+    static bool home_was, panel_was;
+    const bool home = home_down();
+    const bool panel = panel_button_down();
+
+    if (home && !home_was) {
+        lv_display_trigger_activity(NULL);
+        if (s_asleep) {
+            wake();
+            delete_shield();
+        } else if (!panel_is_open() && !s_app) {
+            sleep_screen(); // already home: the button turns the screen off
+        } else {
+            go_home();
+        }
+    }
+    if (panel && !panel_was) {
+        lv_display_trigger_activity(NULL);
+        if (s_asleep) {
+            wake();
+            delete_shield();
+        } else {
+            panel_toggle();
+        }
+    }
+    home_was = home;
+    panel_was = panel;
+}
+
+// ---------------------------------------------------------------- gestures
+
+typedef enum { EDGE_NONE, EDGE_LEFT, EDGE_TOP, EDGE_BOTTOM } edge_t;
+
+static void poll_gesture(void)
 {
     static bool was_down;
-    const bool down = home_pressed();
+    static edge_t edge;
+    static lv_point_t start;
+
+    if (!s_touch) {
+        return;
+    }
+    const bool down = lv_indev_get_state(s_touch) == LV_INDEV_STATE_PRESSED;
+    lv_point_t p;
+    lv_indev_get_point(s_touch, &p);
+
     if (down && !was_down) {
-        ESP_LOGI(TAG, "Home button pressed");
-        if (s_app) {
-            app_close();
+        start = p;
+        const int32_t h = lv_display_get_vertical_resolution(NULL);
+        edge = EDGE_NONE;
+        if (!s_asleep) {
+            if (p.x < EDGE) {
+                edge = EDGE_LEFT;
+            } else if (p.y < EDGE) {
+                edge = EDGE_TOP;
+            } else if (p.y > h - EDGE) {
+                edge = EDGE_BOTTOM;
+            }
         }
     }
     was_down = down;
+    if (!down || edge == EDGE_NONE) {
+        return;
+    }
+
+    const int32_t dx = p.x - start.x, dy = p.y - start.y;
+    edge_t fired = EDGE_NONE;
+    if (edge == EDGE_LEFT && dx > SWIPE && dx > 2 * abs(dy)) {
+        fired = EDGE_LEFT;
+    } else if (edge == EDGE_TOP && dy > SWIPE && dy > 2 * abs(dx)) {
+        fired = EDGE_TOP;
+    } else if (edge == EDGE_BOTTOM && -dy > SWIPE && -dy > 2 * abs(dx)) {
+        fired = EDGE_BOTTOM;
+    }
+    if (fired == EDGE_NONE) {
+        return;
+    }
+    edge = EDGE_NONE;
+    lv_indev_wait_release(s_touch); // whatever was under the finger gets PRESS_LOST
+
+    if (fired == EDGE_LEFT) {
+        if (panel_is_open() || s_app) {
+            ui_sound(SND_SWIPE, 1);
+        }
+        go_back();
+    } else if (fired == EDGE_TOP) {
+        panel_open();
+    } else {
+        if (panel_is_open() || s_app) {
+            ui_sound(SND_SWIPE, 1);
+        }
+        go_home();
+    }
 }
 
-void app_core_start(lv_obj_t *home_screen, void (*on_home)(void))
+static void poll(lv_timer_t *t)
+{
+    poll_buttons();
+    poll_gesture();
+    check_sleep();
+}
+
+// ---------------------------------------------------------------- apps
+
+void app_core_start(lv_obj_t *home_screen, void (*on_home)(const app_t *closed))
 {
     s_home = home_screen;
     s_on_home = on_home;
+    for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i)) {
+        if (lv_indev_get_type(i) == LV_INDEV_TYPE_POINTER) {
+            s_touch = i;
+            break;
+        }
+    }
     lv_screen_load(home_screen);
-    lv_timer_create(poll_home, 30, NULL);
+    lv_timer_create(poll, POLL_MS, NULL);
+}
+
+void app_core_set_settings_app(const app_t *app)
+{
+    s_settings = app;
+}
+
+const app_t *app_core_settings_app(void)
+{
+    return s_settings;
+}
+
+bool app_core_panel_open(void)
+{
+    return panel_is_open();
+}
+
+void app_core_panel_toggle(void)
+{
+    panel_toggle();
 }
 
 static void on_app_screen_deleted(lv_event_t *e)
@@ -120,7 +412,7 @@ void app_open(const app_t *app)
     lv_screen_load(scr);
 }
 
-void app_close(void)
+static void close_app(bool notify)
 {
     if (!s_app) {
         return;
@@ -129,12 +421,27 @@ void app_close(void)
         lv_timer_delete(s_timers[i]);
     }
     s_timer_count = 0;
+    const app_t *closed = s_app;
     s_app = NULL;
     // Deleting the app's screen also calls its stop()
     lv_screen_load_anim(s_home, LV_SCREEN_LOAD_ANIM_NONE, 0, 0, true);
-    if (s_on_home) {
-        s_on_home();
+    if (notify && s_on_home) {
+        s_on_home(closed);
     }
+}
+
+void app_close(void)
+{
+    close_app(true);
+}
+
+void app_switch(const app_t *app)
+{
+    if (!app || s_app == app) {
+        return;
+    }
+    close_app(false);
+    app_open(app);
 }
 
 const app_t *app_current(void)

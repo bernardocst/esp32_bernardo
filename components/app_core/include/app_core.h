@@ -6,7 +6,14 @@
 // app_timer_create(). stop() is only needed for anything else, such as
 // memory you allocated.
 //
-// The top (PWR) button closes the running app and returns to the launcher.
+// Buttons and gestures, handled here for every app:
+//   top button (PWR)       close the app / turn the screen off at the launcher
+//   bottom button (BOOT)   control panel (brightness, volume, toggles)
+//   swipe down from top    control panel; swipe up on it to close
+//   swipe right from left  back: app->back() if it has one, else close the app
+//   swipe up from bottom   close the app
+// The screen turns off after the time set in Settings unless the app sets
+// keep_awake; any touch or button wakes it and is not passed on.
 #pragma once
 
 #include <stdbool.h>
@@ -27,21 +34,34 @@ typedef struct {
     // Optional: a short live line the launcher shows under the app's name,
     // e.g. the time or a best score. Called about once a second.
     void (*glance)(char *buf, size_t size);
+    // Optional: the back gesture. Return true if the app went back a level,
+    // false to let the app close.
+    bool (*back)(void);
+    bool keep_awake; // never turn the screen off while this app is open
 } app_t;
 
-// Starts the hardware shared by every app: NVS, RTC/battery/IMU, the
-// speaker and the display. Call once at boot, before anything else.
+// Starts everything shared by every app: NVS, settings, RTC/battery/IMU, the
+// speaker, the display, Wi-Fi and Bluetooth. Call once at boot.
 void app_core_init(void);
 
-// Shows the launcher's screen and starts watching the home button.
+// Shows the launcher's screen and starts watching buttons and gestures.
 // Call with the display lock held. on_home runs each time an app closes.
-void app_core_start(lv_obj_t *home_screen, void (*on_home)(void));
+void app_core_start(lv_obj_t *home_screen, void (*on_home)(const app_t *closed));
+
+// The app the control panel's settings button opens.
+void app_core_set_settings_app(const app_t *app);
+
+// True while the control panel covers the screen (games should pause).
+bool app_core_panel_open(void);
+void app_core_panel_toggle(void);
 
 // Opens or closes an app. Call from LVGL context (an event or timer callback).
 // The switch is instant; the launcher draws its own transitions over it.
 void app_open(const app_t *app);
 void app_close(void);
 const app_t *app_current(void);
+// Opens app, closing the current one first without the launcher's animation.
+void app_switch(const app_t *app);
 
 // An lv_timer that is deleted automatically when the app closes.
 lv_timer_t *app_timer_create(lv_timer_cb_t cb, uint32_t period_ms, void *user_data);

@@ -18,6 +18,10 @@
 #include "esp_timer.h"
 #include "launcher.h"
 #include "sfx.h"
+#include "sysconf.h"
+
+// Launcher sounds follow the "UI sounds" setting
+#define UI_SOUND(notes, prio) do { if (sysconf_get()->ui_sounds) SFX_PLAY(notes, prio); } while (0)
 
 #define CX (BSP_LCD_H_RES / 2)
 #define CY (BSP_LCD_V_RES / 2)
@@ -33,9 +37,10 @@
 #define SNAP_RATE 12.0f     // how fast the ring settles on a slot
 #define MIN_COAST_SPEED 40.0f
 
-static const sfx_note_t SND_TICK[] = {{2200, 1800, 12, 30, SFX_TRIANGLE}};
-static const sfx_note_t SND_OPEN[] = {{320, 1100, 160, 40, SFX_SINE}};
-static const sfx_note_t SND_CLOSE[] = {{1100, 320, 160, 40, SFX_SINE}};
+// Square waves and plucks: a small speaker reproduces them far better than sines
+static const sfx_note_t SND_TICK[] = {{2000, 2000, 25, 90, SFX_PLUCK}};
+static const sfx_note_t SND_OPEN[] = {{400, 1400, 150, 55, SFX_SQUARE}};
+static const sfx_note_t SND_CLOSE[] = {{1400, 400, 150, 55, SFX_SQUARE}};
 
 static const app_t *const *s_apps;
 static int s_count;
@@ -149,7 +154,7 @@ static void set_focus(int i, bool tick)
     lv_anim_start(&a);
 
     if (tick) {
-        SFX_PLAY(SND_TICK, 0);
+        UI_SOUND(SND_TICK, 0);
     }
 }
 
@@ -238,18 +243,18 @@ static void open_focused(void)
     }
     s_busy = true;
     s_vel = 0;
-    SFX_PLAY(SND_OPEN, 1);
+    UI_SOUND(SND_OPEN, 1);
     make_curtain(lv_color_hex(s_apps[s_focus]->color), CENTER_D);
     animate(s_curtain, size_cb, CENTER_D, CURTAIN_D, 260, lv_anim_path_ease_in, open_reveal);
 }
 
-void launcher_on_home(void)
+void launcher_on_home(const app_t *closed)
 {
     // The launcher screen is already showing; shrink a curtain back into the centre
     s_busy = true;
     s_dragging = false;
-    SFX_PLAY(SND_CLOSE, 1);
-    make_curtain(lv_color_hex(s_apps[s_focus]->color), CURTAIN_D);
+    UI_SOUND(SND_CLOSE, 1);
+    make_curtain(lv_color_hex(closed ? closed->color : s_apps[s_focus]->color), CURTAIN_D);
     animate(s_curtain, size_cb, CURTAIN_D, CENTER_D - 16, 280, lv_anim_path_ease_out, curtain_gone);
     animate(s_curtain, bg_opa_cb, LV_OPA_COVER, LV_OPA_TRANSP, 280, lv_anim_path_ease_in, NULL);
     glance_refresh();

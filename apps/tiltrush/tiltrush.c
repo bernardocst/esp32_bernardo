@@ -522,6 +522,9 @@ static void frame(lv_timer_t *t)
     const int64_t now = esp_timer_get_time();
     float dt = (now - g.last_us) / 1e6f;
     g.last_us = now;
+    if (app_core_panel_open()) {
+        return; // paused under the control panel
+    }
     if (dt > 0.05f) {
         dt = 0.05f;
     }
@@ -691,4 +694,5 @@ const app_t app_tiltrush = {
     .color = 0xFFC107,
     .start = start,
     .glance = glance,
+    .keep_awake = true, // played by tilting, not touching
 };

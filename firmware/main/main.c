@@ -3,6 +3,12 @@
 #include "app_core.h"
 #include "bsp/esp32_s3_touch_amoled_1_75.h"
 #include "launcher.h"
+#include "sfx.h"
+#include "sysconf.h"
+
+// assets/startup.wav, embedded by firmware/main/CMakeLists.txt
+extern const uint8_t startup_wav_start[] asm("_binary_startup_wav_start");
+extern const uint8_t startup_wav_end[] asm("_binary_startup_wav_end");
 
 extern const app_t app_tiltrush;
 extern const app_t app_watchface;
@@ -10,6 +16,7 @@ extern const app_t app_paint;
 extern const app_t app_level;
 extern const app_t app_soundboard;
 extern const app_t app_hello;
+extern const app_t app_settings;
 
 static const app_t *const APPS[] = {
     &app_tiltrush,
@@ -18,31 +25,57 @@ static const app_t *const APPS[] = {
     &app_level,
     &app_soundboard,
     &app_hello,
+    &app_settings,
 };
 
 #define APP_COUNT (sizeof(APPS) / sizeof(APPS[0]))
 
 #ifdef APP_SELFTEST
-// Opens and closes every app twice and logs free memory, to catch crashes and
+// Opens and closes every app twice, the control panel and every Settings page,
+// and logs free memory, to catch crashes and
 // leaks in app start/stop code. Build with:  ./run.sh -B build-selftest -DAPP_SELFTEST=1 build flash
+#include "ble_link.h"
 #include "esp_heap_caps.h"
+#include "net.h"
 #include "esp_log.h"
 
+void settings_selftest_page(int page); // apps/settings, self-test builds only
+
+// Phase 1: open and close every app twice. Phase 2: the control panel, then
+// every Settings page.
 static void selftest_step(lv_timer_t *t)
 {
     static size_t step;
-    if (step >= APP_COUNT * 4) {
+    const size_t apps_end = APP_COUNT * 4, panel_end = apps_end + 2, pages = 10;
+    if (step < apps_end) {
+        if (step % 2 == 0) {
+            app_open(APPS[(step / 2) % APP_COUNT]);
+        } else {
+            app_close();
+        }
+    } else if (step < panel_end) {
+        app_core_panel_toggle();
+    } else if (step == panel_end) {
+        app_open(&app_settings);
+    } else if (step <= panel_end + pages) {
+        settings_selftest_page(step - panel_end - 1);
+    } else if (step == panel_end + pages + 1) {
+        app_close();
+    } else if (step == panel_end + pages + 2) {
+        net_set_enabled(true);
+        ble_link_set_enabled(true);
+    } else if (step == panel_end + pages + 5) {
+        net_set_enabled(false);
+        ble_link_set_enabled(false);
+    } else if (step < panel_end + pages + 7) {
+        // let the radios settle
+    } else {
         ESP_LOGI("selftest", "DONE  internal=%u psram=%u min_internal=%u",
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                  (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
         lv_timer_delete(t);
         return;
-    }
-    if (step % 2 == 0) {
-        app_open(APPS[(step / 2) % APP_COUNT]);
-    } else {
-        app_close();
     }
     ESP_LOGI("selftest", "step %u  internal=%u psram=%u", (unsigned)step,
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -58,6 +91,10 @@ void app_main(void)
     bsp_display_lock(-1);
     lv_obj_t *home = launcher_create(APPS, APP_COUNT);
     app_core_start(home, launcher_on_home);
+    app_core_set_settings_app(&app_settings);
+    if (sysconf_get()->boot_sound) {
+        sfx_play_wav(startup_wav_start, startup_wav_end - startup_wav_start, 2);
+    }
 #ifdef APP_SELFTEST
     lv_timer_create(selftest_step, 1500, NULL);
 #endif

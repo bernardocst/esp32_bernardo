@@ -1,5 +1,6 @@
 idf_component_register(SRCS "main.c"
-                       PRIV_REQUIRES app_core launcher hello watchface paint level soundboard tiltrush)
+                       EMBED_FILES "../../assets/startup.wav"
+                       PRIV_REQUIRES app_core launcher hello watchface paint level soundboard tiltrush settings net ble_link sfx sysconf)
 
 if(APP_SELFTEST)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE APP_SELFTEST)

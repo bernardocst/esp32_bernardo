@@ -14,18 +14,35 @@ Small ESP-IDF + LVGL 9 apps for the **Waveshare ESP32-S3-Touch-AMOLED-1.75**.
 
 ## How it's organised
 
-One firmware (`firmware/`) holds a launcher and every app. Press the top
-(**PWR**) button to leave an app and return to the launcher. (Holding it for
-about 10 s still powers the board off.)
+One firmware (`firmware/`) holds a launcher and every app.
+
+The home screen is the **Orbit** launcher: apps sit on a ring you spin with
+your finger like a watch bezel; the one at 12 o'clock shows large in the
+centre with a live line (the time, a best score). Tap it to open.
+
+| Control | Does |
+|---|---|
+| Top button (**PWR**) | Leave the app. At the launcher, turn the screen off. Hold ~10 s: power off |
+| Bottom button (**BOOT**) | Control panel: brightness and volume arcs, Wi-Fi, Bluetooth, mute, settings |
+| Swipe down from the top edge | Control panel (swipe up on it to close) |
+| Swipe right from the left edge | Back (a level up in Settings, otherwise leave the app) |
+| Swipe up from the bottom edge | Leave the app |
+
+The screen turns off after the time set in Settings (30 s by default); a touch
+or a button wakes it without doing anything else. Tilt Rush and Level keep it on.
 
 ```
 firmware/              the ESP-IDF project: boot code, sdkconfig, partitions
 apps/<name>/           one folder per app, each a small component
 components/
-  app_core/            the app contract, open/close, home button
+  app_core/            the app contract, open/close, buttons, gestures,
+                       screen sleep, control panel
   launcher/            the home screen
-  board_extras/        RTC, battery gauge, IMU (not covered by the Waveshare BSP)
-  sfx/                 synthesiser for the speaker
+  sysconf/             settings saved in flash, time zones, system time
+  net/                 Wi-Fi and internet time (SNTP)
+  ble_link/            Bluetooth LE: name and battery service
+  board_extras/        RTC, battery gauge, IMU, power off (not in the Waveshare BSP)
+  sfx/                 synthesiser for the speaker, master volume
 ```
 
 | App | What it shows |
@@ -36,6 +53,7 @@ components/
 | Level | Bubble level from the accelerometer |
 | Sounds | Note pads and a tune through the speaker |
 | Hello | Tap counter and an edge ring that sets brightness |
+| Settings | Wi-Fi, Bluetooth, sound, display, time zone and clock, device info, restart / power off |
 
 ### Writing an app
 
@@ -48,6 +66,10 @@ function that builds its UI on the screen it's given. Look at `apps/hello`.
 - Add a `stop()` only for things like memory you allocated (see `apps/paint`).
 - `board_imu_read_tilt()` gives "which way is down" in screen coordinates;
   `SFX_PLAY()` plays a sound.
+- Optional fields: `glance()` for the launcher's live line, `back()` to handle
+  the back swipe inside your app, `keep_awake` to keep the screen on.
+- Read and change settings through `sysconf.h`; time is kept in UTC and
+  `localtime()` applies the chosen time zone.
 
 Then add the app to the `APPS` list in `firmware/main/main.c` and to the
 `PRIV_REQUIRES` line in `firmware/main/CMakeLists.txt`.

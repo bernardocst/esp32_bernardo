@@ -23,6 +23,9 @@ esp_err_t board_rtc_set(const struct tm *in);
 int board_battery_percent(void);
 bool board_battery_charging(void);
 
+// Turns the board off through the AXP2101 (press the top button to turn it on).
+esp_err_t board_power_off(void);
+
 // QMI8658 accelerometer, raw sensor axes, in g. ESP_ERR_INVALID_STATE if the IMU was not found.
 esp_err_t board_imu_read_accel(float *x, float *y, float *z);
 

@@ -1,25 +1,26 @@
-// Soundboard: eight note pads in a ring play a C-major scale through the
-// speaker; the centre pad plays a short tune. Sounds come from the shared
+// Soundboard: eight note pads in a ring play a C-major scale (C5-C6) through
+// the speaker; the centre pad plays a short tune. Sounds come from the shared
 // sfx synthesiser in common/components/sfx, so no audio files are needed.
 #include <math.h>
 #include "app_core.h"
 #include "sfx.h"
 
 static const char *NAMES[] = {"C", "D", "E", "F", "G", "A", "B", "C'"};
-static const uint16_t FREQS[] = {262, 294, 330, 349, 392, 440, 494, 523};
+// One octave up from middle C: a small speaker barely reproduces the octave below
+static const uint16_t FREQS[] = {523, 587, 659, 698, 784, 880, 988, 1047};
 
 static void on_pad(lv_event_t *e)
 {
     const int i = (int)(intptr_t)lv_event_get_user_data(e);
-    const sfx_note_t note = {FREQS[i], FREQS[i], 300, 80, SFX_SINE};
+    const sfx_note_t note = {FREQS[i], FREQS[i], 450, 100, SFX_PLUCK};
     sfx_play(&note, 1, 0);
 }
 
 static void on_tune(lv_event_t *e)
 {
     static const sfx_note_t tune[] = {
-        {392, 392, 150, 80, SFX_SINE}, {392, 392, 150, 80, SFX_SINE}, {440, 440, 300, 80, SFX_SINE},
-        {392, 392, 300, 80, SFX_SINE}, {523, 523, 300, 80, SFX_SINE}, {494, 494, 500, 80, SFX_SINE},
+        {784, 784, 180, 100, SFX_PLUCK},  {784, 784, 180, 100, SFX_PLUCK}, {880, 880, 340, 100, SFX_PLUCK},
+        {784, 784, 340, 100, SFX_PLUCK},  {1047, 1047, 340, 100, SFX_PLUCK}, {988, 988, 600, 100, SFX_PLUCK},
     };
     SFX_PLAY(tune, 0);
 }

@@ -100,4 +100,5 @@ const app_t app_level = {
     .color = 0x8BC34A,
     .start = start,
     .glance = glance,
+    .keep_awake = true,
 };

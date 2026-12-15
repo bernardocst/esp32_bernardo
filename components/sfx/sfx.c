@@ -1,3 +1,4 @@
+#include <string.h>
 #include <math.h>
 #include "sfx.h"
 #include "bsp/esp32_s3_touch_amoled_1_75.h"
@@ -11,6 +12,8 @@
 
 typedef struct {
     sfx_note_t note;
+    const int16_t *pcm; // when set, play these samples instead of the note
+    size_t pcm_len;
     uint32_t gen;
 } item_t;
 
@@ -19,6 +22,7 @@ static esp_codec_dev_handle_t s_spk;
 static QueueHandle_t s_queue;
 static volatile uint32_t s_gen;  // bumped whenever a new sound cuts in
 static volatile int s_prio = -1; // priority of what is playing, -1 when idle
+static int s_volume = 70;
 
 static void render(const item_t *it)
 {
@@ -53,6 +57,10 @@ static void render(const item_t *it)
             case SFX_TRIANGLE:
                 s = 4.0f * fabsf(phase - 0.5f) - 1.0f;
                 break;
+            case SFX_PLUCK:
+                // Bright attack that dies away, like a plucked string
+                s = (phase < 0.5f ? 0.55f : -0.55f) * expf(-4.0f * k / total);
+                break;
             case SFX_NOISE:
                 noise ^= noise << 13;
                 noise ^= noise >> 17;
@@ -73,6 +81,19 @@ static void render(const item_t *it)
     }
 }
 
+static void render_pcm(const item_t *it)
+{
+    static int16_t buf[CHUNK];
+    for (size_t done = 0; done < it->pcm_len; done += CHUNK) {
+        if (it->gen != s_gen) {
+            return; // cut off by a newer sound
+        }
+        const size_t len = it->pcm_len - done < CHUNK ? it->pcm_len - done : CHUNK;
+        memcpy(buf, it->pcm + done, len * sizeof(int16_t)); // the source may be in flash; the codec wants RAM
+        esp_codec_dev_write(s_spk, buf, len * sizeof(int16_t));
+    }
+}
+
 static void sfx_task(void *arg)
 {
     item_t it;
@@ -81,7 +102,11 @@ static void sfx_task(void *arg)
             continue;
         }
         if (it.gen == s_gen) {
-            render(&it);
+            if (it.pcm) {
+                render_pcm(&it);
+            } else {
+                render(&it);
+            }
         }
         if (uxQueueMessagesWaiting(s_queue) == 0) {
             s_prio = -1;
@@ -108,7 +133,7 @@ esp_err_t sfx_init(int volume_percent)
         ESP_LOGE(TAG, "Could not open the speaker");
         return ESP_FAIL;
     }
-    esp_codec_dev_set_out_vol(s_spk, volume_percent);
+    sfx_set_volume(volume_percent);
 
     s_queue = xQueueCreate(32, sizeof(item_t));
     xTaskCreate(sfx_task, "sfx", 4096, NULL, 5, NULL);
@@ -132,4 +157,62 @@ void sfx_play(const sfx_note_t *notes, size_t count, int priority)
             break;
         }
     }
+}
+
+void sfx_set_volume(int volume_percent)
+{
+    s_volume = volume_percent < 0 ? 0 : (volume_percent > 100 ? 100 : volume_percent);
+    if (!s_spk) {
+        return;
+    }
+    esp_codec_dev_set_out_mute(s_spk, s_volume == 0);
+    esp_codec_dev_set_out_vol(s_spk, s_volume);
+}
+
+int sfx_get_volume(void)
+{
+    return s_volume;
+}
+
+void sfx_play_wav(const uint8_t *wav, size_t size, int priority)
+{
+    // A WAV file is RIFF chunks: find "fmt " to check the format, then "data"
+    if (!s_queue || size < 12 || memcmp(wav, "RIFF", 4) != 0 || memcmp(wav + 8, "WAVE", 4) != 0) {
+        ESP_LOGE(TAG, "Not a WAV file");
+        return;
+    }
+    const int16_t *pcm = NULL;
+    size_t pcm_len = 0;
+    bool format_ok = false;
+    for (size_t off = 12; off + 8 <= size;) {
+        uint32_t len;
+        memcpy(&len, wav + off + 4, 4);
+        const uint8_t *body = wav + off + 8;
+        if (memcmp(wav + off, "fmt ", 4) == 0 && len >= 16) {
+            uint16_t fmt, ch, bits;
+            uint32_t rate;
+            memcpy(&fmt, body, 2);
+            memcpy(&ch, body + 2, 2);
+            memcpy(&rate, body + 4, 4);
+            memcpy(&bits, body + 14, 2);
+            format_ok = fmt == 1 && ch == 1 && rate == RATE && bits == 16;
+        } else if (memcmp(wav + off, "data", 4) == 0) {
+            pcm = (const int16_t *)body;
+            pcm_len = (len < size - off - 8 ? len : size - off - 8) / 2;
+            break;
+        }
+        off += 8 + len + (len & 1);
+    }
+    if (!format_ok || !pcm) {
+        ESP_LOGE(TAG, "WAV must be PCM, mono, 16-bit, %d Hz (see tools/convert-sound.py)", RATE);
+        return;
+    }
+    if (s_prio >= 0 && priority < s_prio) {
+        return;
+    }
+    s_prio = priority;
+    const uint32_t gen = ++s_gen;
+    xQueueReset(s_queue);
+    const item_t it = {.pcm = pcm, .pcm_len = pcm_len, .gen = gen};
+    xQueueSend(s_queue, &it, 0);
 }

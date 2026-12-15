@@ -1,56 +1,16 @@
-// Watchface: analog clock driven by the on-board PCF85063 RTC, with the
-// date and the battery level from the AXP2101.
+// Watchface: analog clock, the date and the battery level from the AXP2101.
 //
-// The first time it runs (or if the RTC lost power) the clock is set to the
-// moment the firmware was compiled, so build and flash in one go.
+// The system clock is set at boot by sysconf (from the PCF85063 RTC, or the
+// build time if it was never set) and kept exact over Wi-Fi; Settings > Time
+// picks the time zone.
 #include <stdio.h>
 #include <string.h>
-#include <sys/time.h>
 #include "app_core.h"
 #include "board_extras.h"
-#include "esp_log.h"
 #include "lvgl.h"
-
-static const char *TAG = "watchface";
 
 static lv_obj_t *s_scale, *s_hour, *s_min, *s_sec, *s_date, *s_batt;
 static int s_ticks;
-
-static void set_system_time(struct tm *tm)
-{
-    struct timeval tv = {.tv_sec = mktime(tm)};
-    settimeofday(&tv, NULL);
-}
-
-// Parse __DATE__ ("Dec 14 2026") and __TIME__ ("21:13:05")
-static void build_time(struct tm *tm)
-{
-    static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
-    char mon[4] = {0};
-    int day, year, h, m, s;
-    sscanf(__DATE__, "%3s %d %d", mon, &day, &year);
-    sscanf(__TIME__, "%d:%d:%d", &h, &m, &s);
-    *tm = (struct tm) {
-        .tm_year = year - 1900,
-        .tm_mon = (int)((strstr(months, mon) - months) / 3),
-        .tm_mday = day, .tm_hour = h, .tm_min = m, .tm_sec = s,
-        .tm_isdst = -1,
-    };
-    mktime(tm); // fills in tm_wday
-}
-
-static void init_clock(void)
-{
-    struct tm tm;
-    if (board_rtc_get(&tm) == ESP_OK && tm.tm_year >= 125) {
-        ESP_LOGI(TAG, "Time from RTC");
-    } else {
-        ESP_LOGW(TAG, "RTC not set, using the build time");
-        build_time(&tm);
-        board_rtc_set(&tm);
-    }
-    set_system_time(&tm);
-}
 
 static void refresh(lv_timer_t *t)
 {
@@ -88,7 +48,6 @@ static lv_obj_t *make_hand(lv_obj_t *parent, int width, lv_color_t color)
 
 static void start(lv_obj_t *scr)
 {
-    init_clock();
     s_ticks = 0;
 
     s_date = lv_label_create(scr);

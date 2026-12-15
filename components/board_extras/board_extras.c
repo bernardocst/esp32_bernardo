@@ -173,3 +173,13 @@ esp_err_t board_imu_read_tilt(float *x, float *y)
     *y = IMU_SIGN_Y * sy;
     return ESP_OK;
 }
+
+esp_err_t board_power_off(void)
+{
+    uint8_t v = 0;
+    esp_err_t err = rd(s_pmu, 0x10, &v, 1); // PMU common config; bit 0 = software power off
+    if (err != ESP_OK) {
+        return err;
+    }
+    return wr(s_pmu, 0x10, v | 0x01);
+}

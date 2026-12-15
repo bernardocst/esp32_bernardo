@@ -12,7 +12,7 @@ extern "C" {
 lv_obj_t *launcher_create(const app_t *const *apps, size_t count);
 
 // Called by app_core each time an app closes.
-void launcher_on_home(void);
+void launcher_on_home(const app_t *closed);
 
 #ifdef __cplusplus
 }
