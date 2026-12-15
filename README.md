@@ -12,26 +12,44 @@ Small ESP-IDF + LVGL 9 apps for the **Waveshare ESP32-S3-Touch-AMOLED-1.75**.
 | Power | AXP2101 PMIC (0x34), 1S LiPo connector |
 | USB | Native USB Serial/JTAG (`/dev/cu.usbmodem*`) |
 
-## Apps
+## How it's organised
+
+One firmware (`firmware/`) holds a launcher and every app. Press **BOOT** to
+leave an app and return to the launcher.
+
+```
+firmware/              the ESP-IDF project: boot code, sdkconfig, partitions
+apps/<name>/           one folder per app, each a small component
+components/
+  app_core/            the app contract, open/close, home button
+  launcher/            the home screen
+  board_extras/        RTC, battery gauge, IMU (not covered by the Waveshare BSP)
+  sfx/                 synthesiser for the speaker
+```
 
 | App | What it shows |
 |---|---|
-| `01_hello` | Tap counter and an edge ring that sets brightness |
-| `02_watchface` | Analog clock from the RTC, date, battery level |
-| `03_paint` | Finger painting on a full-screen canvas in PSRAM |
-| `04_level` | Bubble level from the accelerometer |
-| `05_soundboard` | Note pads and a tune through the speaker |
-| `06_tiltrush` | Tilt game: roll the ball onto targets against the clock |
+| Tilt Rush | Tilt game: roll the ball onto targets against the clock |
+| Clock | Analog clock from the RTC, date, battery level |
+| Paint | Finger painting on a full-screen canvas in PSRAM |
+| Level | Bubble level from the accelerometer |
+| Sounds | Note pads and a tune through the speaker |
+| Hello | Tap counter and an edge ring that sets brightness |
 
-Each app is its own ESP-IDF project under `apps/`. They share
-`common/sdkconfig.defaults`, `common/partitions.csv`, and two components in
-`common/components`:
+### Writing an app
 
-- `board_extras`: small drivers for the RTC, battery gauge and IMU, which the
-  Waveshare BSP doesn't expose. `board_imu_read_tilt()` gives "which way is
-  down" in screen coordinates.
-- `sfx`: a tiny synthesiser for the speaker. Sounds are lists of notes (sine,
-  square, triangle or noise, with pitch slides) played on a background task.
+An app is a `const app_t` with a name, an icon, a colour and a `start(screen)`
+function that builds its UI on the screen it's given. Look at `apps/hello`.
+
+- Everything created on that screen is deleted when the app closes.
+- Use `app_timer_create()` instead of `lv_timer_create()`, so the timer stops
+  when the app closes.
+- Add a `stop()` only for things like memory you allocated (see `apps/paint`).
+- `board_imu_read_tilt()` gives "which way is down" in screen coordinates;
+  `SFX_PLAY()` plays a sound.
+
+Then add the app to the `APPS` list in `firmware/main/main.c` and to the
+`PRIV_REQUIRES` line in `firmware/main/CMakeLists.txt`.
 
 ## Tilt Rush
 
@@ -50,7 +68,7 @@ target is worth 10 × level points and adds a few seconds; the game starts with
 | 7+ | Five gaps, faster spin, less time per target |
 
 The best score is kept in flash (NVS). Tuning values (speed, bounce, time
-bonus, the level table) are at the top of `apps/06_tiltrush/main/main.c`.
+bonus, the level table) are at the top of `apps/tiltrush/tiltrush.c`.
 
 ## Setup
 
@@ -71,8 +89,8 @@ mkdir -p ~/esp && git clone -b v5.5.5 --recursive --depth 1 https://github.com/e
 
 ## Back up the factory firmware first
 
-The board ships with Waveshare's Brookesia demo firmware. Flashing any app
-here overwrites it. To save a full 16 MB image to `backups/`, run:
+The board ships with Waveshare's Brookesia demo firmware. Flashing this
+firmware overwrites it. To save a full 16 MB image to `backups/`, run:
 
 ```bash
 ./tools/backup-flash.sh
@@ -81,12 +99,19 @@ here overwrites it. To save a full 16 MB image to `backups/`, run:
 ## Build, flash, monitor
 
 ```bash
-./run.sh 01_hello
+./run.sh
 ```
 
-`run.sh` uses the first `/dev/cu.usbmodem*` port. Set `PORT=...` to pick another
-one, or pass your own `idf.py` actions: `./run.sh 03_paint build`.
-Press `Ctrl+]` to leave the monitor.
+`run.sh` builds, flashes and opens the log, using the first `/dev/cu.usbmodem*`
+port. Set `PORT=...` to pick another one, or pass your own `idf.py` actions:
+`./run.sh build`. Press `Ctrl+]` to leave the log.
+
+To check that every app opens and closes cleanly, flash the self-test build. It
+cycles through all apps twice and logs free memory:
+
+```bash
+./run.sh -B build-selftest -DAPP_SELFTEST=1 build flash monitor
+```
 
 If the board stops responding to flashing: with the battery attached,
 unplugging USB doesn't reset it. Hold **PWR** for about 10 s until the screen
@@ -101,7 +126,7 @@ to enter download mode, and flash again.
   `bsp_display_unlock()`. Timers created with `lv_timer_create` already run
   inside the LVGL task.
 - If the ball or bubble moves the wrong way, change `IMU_SIGN_X`,
-  `IMU_SIGN_Y` or `IMU_SWAP_XY` in `common/components/board_extras/board_extras.c`.
+  `IMU_SIGN_Y` or `IMU_SWAP_XY` in `components/board_extras/board_extras.c`.
   Both the level and the game use them.
-- `02_watchface` sets the RTC to the build time when the RTC has no valid
+- The clock app sets the RTC to the build time when the RTC has no valid
   time. Build and flash in one go so the clock is close.

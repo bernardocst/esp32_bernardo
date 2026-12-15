@@ -1,9 +1,7 @@
 #!/bin/sh
-# Build, flash and monitor one app:  ./run.sh 01_hello
-# Extra args replace the default idf.py actions:  ./run.sh 01_hello build
+# Build, flash and monitor the firmware:  ./run.sh
+# Pass idf.py actions to do something else:  ./run.sh build   ./run.sh flash
 set -eu
-app="${1:?usage: ./run.sh <app> [idf.py args...]}"
-shift
 port="${PORT:-$(ls /dev/cu.usbmodem* 2>/dev/null | head -n1)}"
 [ $# -eq 0 ] && set -- build flash monitor
-exec idf.py -C "$(dirname "$0")/apps/$app" ${port:+-p "$port"} "$@"
+exec idf.py -C "$(dirname "$0")/firmware" ${port:+-p "$port"} "$@"
