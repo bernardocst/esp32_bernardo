@@ -21,6 +21,7 @@
 #include "net.h"
 #include "sfx.h"
 #include "sysconf.h"
+#include "ui_kit.h"
 
 #define ROW_W 320
 #define ROW_H 58
@@ -393,44 +394,39 @@ static void build_wifi(void)
 
 // ---------------------------------------------------------------- password
 
-// A QWERTY layout whose rows get shorter toward the bottom, like the screen.
-// Keys pop up enlarged while pressed.
-#define K(w) (LV_BUTTONMATRIX_CTRL_POPOVER | (w))
-#define F(w) (LV_KEYBOARD_CTRL_BUTTON_FLAGS | (w))
-
-static const char *const KB_LOWER[] = {
-    "q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "\n",
-    "a", "s", "d", "f", "g", "h", "j", "k", "l", "\n",
-    "ABC", "z", "x", "c", "v", "b", "n", "m", LV_SYMBOL_BACKSPACE, "\n",
-    "1#", LV_SYMBOL_KEYBOARD, " ", LV_SYMBOL_OK, ""};
-static const char *const KB_UPPER[] = {
-    "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "\n",
-    "A", "S", "D", "F", "G", "H", "J", "K", "L", "\n",
-    "abc", "Z", "X", "C", "V", "B", "N", "M", LV_SYMBOL_BACKSPACE, "\n",
-    "1#", LV_SYMBOL_KEYBOARD, " ", LV_SYMBOL_OK, ""};
-static const lv_buttonmatrix_ctrl_t KB_LETTER_CTRL[] = {
-    K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4),
-    K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4),
-    F(6), K(4), K(4), K(4), K(4), K(4), K(4), K(4), 6,
-    F(3), F(3), 8, F(4)};
-static const char *const KB_SYMBOLS[] = {
-    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "\n",
-    "-", "/", ":", ";", "(", ")", "$", "&", "@", "\n",
-    "abc", ".", ",", "?", "!", "'", "_", "*", LV_SYMBOL_BACKSPACE, "\n",
-    LV_SYMBOL_KEYBOARD, "%", "+", "=", " ", "#", LV_SYMBOL_OK, ""};
-static const lv_buttonmatrix_ctrl_t KB_SYMBOL_CTRL[] = {
-    K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4),
-    K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4),
-    F(6), K(4), K(4), K(4), K(4), K(4), K(4), K(4), 6,
-    F(3), K(2), K(2), K(2), 5, K(2), F(3)};
-
-static lv_obj_t *s_pw_ta;
-
-static void password_done(lv_event_t *e)
+#ifdef APP_SELFTEST
+#include "esp_log.h"
+// Taps "q" twice (zoom, then type) and "space" once (types at once), then
+// logs the text: expected "q ".
+static lv_obj_t *s_test_kb, *s_test_ta;
+static void selftest_tap(lv_timer_t *t)
 {
-    if (lv_event_get_code(e) == LV_EVENT_READY) {
-        net_connect(s_pending_ssid, lv_textarea_get_text(s_pw_ta));
+    static int n;
+    if (lv_obj_get_parent(s_test_kb) != s_page) {
+        lv_timer_delete(t);
+        return;
     }
+    if (n == 0 || n == 1) {
+        ui_keyboard_tap(s_test_kb, 60, 175); // "q": zooms, then types
+    } else if (n == 2) {
+        ui_keyboard_tap(s_test_kb, 233, 325); // "space": wide key, types at once
+    } else {
+        ESP_LOGI("selftest", "keyboard typed \"%s\" (expected \"q \")", lv_textarea_get_text(s_test_ta));
+        lv_timer_delete(t);
+    }
+    n++;
+}
+static void selftest_keyboard(lv_obj_t *kb, lv_obj_t *ta)
+{
+    s_test_kb = kb;
+    s_test_ta = ta;
+    lv_timer_create(selftest_tap, 300, NULL);
+}
+#endif
+
+static void password_ok(const char *text, void *user_data)
+{
+    net_connect(s_pending_ssid, text);
     show_page(PAGE_WIFI);
 }
 
@@ -438,29 +434,28 @@ static void build_password(void)
 {
     begin_page(PAGE_PASSWORD, s_pending_ssid, false);
 
-    s_pw_ta = lv_textarea_create(s_page);
-    lv_textarea_set_one_line(s_pw_ta, true);
-    lv_textarea_set_placeholder_text(s_pw_ta, "Password");
-    lv_textarea_set_max_length(s_pw_ta, 63);
-    lv_obj_set_width(s_pw_ta, 320);
-    lv_obj_set_style_text_font(s_pw_ta, &lv_font_montserrat_20, 0);
-    lv_obj_align(s_pw_ta, LV_ALIGN_TOP_MID, 0, 96);
+    // Above the keyboard's zoom area (which starts at y 134)
+    lv_obj_t *ta = lv_textarea_create(s_page);
+    lv_textarea_set_one_line(ta, true);
+    lv_textarea_set_placeholder_text(ta, "Password");
+    lv_textarea_set_max_length(ta, 63);
+    lv_obj_set_width(ta, 300);
+    lv_obj_set_style_text_font(ta, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_bg_color(ta, lv_color_hex(COL_ROW), 0);
+    lv_obj_set_style_border_width(ta, 0, 0);
+    lv_obj_set_style_radius(ta, 24, 0);
+    lv_obj_align(ta, LV_ALIGN_TOP_MID, 0, 78);
+    lv_obj_add_state(ta, LV_STATE_FOCUSED); // shows the cursor
 
-    lv_obj_t *kb = lv_keyboard_create(s_page);
-    lv_keyboard_set_map(kb, LV_KEYBOARD_MODE_TEXT_LOWER, KB_LOWER, KB_LETTER_CTRL);
-    lv_keyboard_set_map(kb, LV_KEYBOARD_MODE_TEXT_UPPER, KB_UPPER, KB_LETTER_CTRL);
-    lv_keyboard_set_map(kb, LV_KEYBOARD_MODE_SPECIAL, KB_SYMBOLS, KB_SYMBOL_CTRL);
-    lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_LOWER);
-    lv_keyboard_set_popovers(kb, true);
-    lv_obj_set_size(kb, 420, 210);
-    lv_obj_align(kb, LV_ALIGN_TOP_MID, 0, 166);
-    lv_obj_set_style_bg_opa(kb, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_pad_all(kb, 2, 0);
-    lv_obj_set_style_pad_gap(kb, 5, 0);
-    lv_obj_set_style_text_font(kb, &lv_font_montserrat_20, LV_PART_ITEMS);
-    lv_keyboard_set_textarea(kb, s_pw_ta);
-    lv_obj_add_event_cb(kb, password_done, LV_EVENT_READY, NULL);
-    lv_obj_add_event_cb(kb, password_done, LV_EVENT_CANCEL, NULL);
+    lv_obj_t *kb = ui_keyboard_create(s_page, ta, password_ok, NULL);
+#ifdef APP_SELFTEST
+    selftest_keyboard(kb, ta);
+#else
+    (void)kb;
+#endif
+    lv_obj_t *hint = label(s_page, "Tap a letter to zoom, tap again to type", 0x616161);
+    lv_obj_set_style_text_font(hint, &lv_font_montserrat_14, 0);
+    lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 408);
 }
 
 // ================================================================ Bluetooth

@@ -33,6 +33,14 @@ lv_obj_t *ui_text(lv_obj_t *list, const char *text, uint32_t color);           /
 lv_obj_t *ui_button(lv_obj_t *list, const char *text, uint32_t color, lv_event_cb_t cb, void *user_data);
 lv_obj_t *ui_label(lv_obj_t *parent, const char *text, const lv_font_t *font, uint32_t color);
 
+// Zoom-then-tap keyboard typing into textarea (see ui_keyboard.c). It fills
+// the lower part of the screen (y 134-394); put the text field above y 130.
+// done runs when OK is tapped; it may delete the page the keyboard is on.
+typedef void (*ui_keyboard_done_cb_t)(const char *text, void *user_data);
+lv_obj_t *ui_keyboard_create(lv_obj_t *parent, lv_obj_t *textarea, ui_keyboard_done_cb_t done, void *user_data);
+// A tap at a screen point, as if touched (for tests).
+void ui_keyboard_tap(lv_obj_t *keyboard, int32_t x, int32_t y);
+
 #ifdef __cplusplus
 }
 #endif

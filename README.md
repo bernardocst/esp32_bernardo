@@ -40,7 +40,7 @@ components/
   launcher/            the home screen
   sysconf/             settings saved in flash, time zones, system time
   storage/             microSD card (mounted at /sdcard, never formatted)
-  ui_kit/              shared list/row widgets for app pages
+  ui_kit/              shared list/row widgets and the zoom keyboard for app pages
   net/                 Wi-Fi and internet time (SNTP)
   ble_link/            Bluetooth LE: name and battery service
   board_extras/        RTC, battery gauge, IMU, power off (not in the Waveshare BSP)
@@ -73,6 +73,9 @@ function that builds its UI on the screen it's given. Look at `apps/hello`.
   `SFX_PLAY()` plays a sound.
 - Optional fields: `glance()` for the launcher's live line, `back()` to handle
   the back swipe inside your app, `keep_awake` to keep the screen on.
+- Text entry: `ui_keyboard_create()` gives a zoom-then-tap keyboard: tap a
+  letter to zoom that part of the keyboard, tap again to type (wide keys like
+  space and OK act on the first tap).
 - Read and change settings through `sysconf.h`; time is kept in UTC and
   `localtime()` applies the chosen time zone.
 
