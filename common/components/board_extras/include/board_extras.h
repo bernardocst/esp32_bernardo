@@ -23,8 +23,13 @@ esp_err_t board_rtc_set(const struct tm *in);
 int board_battery_percent(void);
 bool board_battery_charging(void);
 
-// QMI8658 accelerometer, in g. ESP_ERR_INVALID_STATE if the IMU was not found.
+// QMI8658 accelerometer, raw sensor axes, in g. ESP_ERR_INVALID_STATE if the IMU was not found.
 esp_err_t board_imu_read_accel(float *x, float *y, float *z);
+
+// Which way is down, in screen coordinates and in g (-1..1):
+// x > 0 when the right edge is lower, y > 0 when the bottom edge is lower.
+// A ball should roll toward (x, y); a bubble floats toward (-x, -y).
+esp_err_t board_imu_read_tilt(float *x, float *y);
 
 #ifdef __cplusplus
 }

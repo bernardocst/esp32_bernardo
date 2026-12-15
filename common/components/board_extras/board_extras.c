@@ -3,6 +3,13 @@
 
 static const char *TAG = "board_extras";
 
+// How the IMU's axes sit relative to the screen. Calibrated on the device:
+// tilt the board right and the screen-x value from board_imu_read_tilt must go positive.
+// On this board the sensor is turned 90 degrees: screen x = -sensor y, screen y = +sensor x.
+#define IMU_SWAP_XY 1
+#define IMU_SIGN_X (-1.0f)
+#define IMU_SIGN_Y (1.0f)
+
 #define ADDR_PMU 0x34 // AXP2101
 #define ADDR_RTC 0x51 // PCF85063
 #define ADDR_IMU 0x6B // QMI8658
@@ -148,5 +155,21 @@ esp_err_t board_imu_read_accel(float *x, float *y, float *z)
     *x = (int16_t)(r[0] | (r[1] << 8)) / lsb_per_g;
     *y = (int16_t)(r[2] | (r[3] << 8)) / lsb_per_g;
     *z = (int16_t)(r[4] | (r[5] << 8)) / lsb_per_g;
+    return ESP_OK;
+}
+
+esp_err_t board_imu_read_tilt(float *x, float *y)
+{
+    float ax, ay, az;
+    esp_err_t err = board_imu_read_accel(&ax, &ay, &az);
+    if (err != ESP_OK) {
+        return err;
+    }
+    // At rest an accelerometer reads the reaction to gravity, so "down" is
+    // the opposite of the reading; the signs above fold that in.
+    const float sx = IMU_SWAP_XY ? ay : ax;
+    const float sy = IMU_SWAP_XY ? ax : ay;
+    *x = IMU_SIGN_X * sx;
+    *y = IMU_SIGN_Y * sy;
     return ESP_OK;
 }

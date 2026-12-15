@@ -1,20 +1,18 @@
 // 04_level: a bubble level using the QMI8658 accelerometer. Lay the board
 // flat and the bubble sits in the middle and turns green.
 //
-// If the bubble moves the wrong way on your unit, flip AXIS_X/AXIS_Y.
+// Axis directions come from board_imu_read_tilt() in common/components/board_extras.
 #include <math.h>
 #include "bsp/esp32_s3_touch_amoled_1_75.h"
 #include "board_extras.h"
 #include "lvgl.h"
 
-#define AXIS_X (-1.0f)
-#define AXIS_Y (1.0f)
 #define MAX_OFFSET 170   // px from the centre at full tilt
 #define DEG_FOR_MAX 30.0f // tilt that pushes the bubble to the edge
 #define LEVEL_DEG 1.0f
 
 static lv_obj_t *s_bubble, *s_readout;
-static float s_fx, s_fy, s_fz = 1.0f;
+static float s_fx, s_fy;
 
 static void ring(lv_obj_t *parent, int diameter)
 {
@@ -29,20 +27,21 @@ static void ring(lv_obj_t *parent, int diameter)
 
 static void update(lv_timer_t *t)
 {
-    float x, y, z;
-    if (board_imu_read_accel(&x, &y, &z) != ESP_OK) {
+    float x, y;
+    if (board_imu_read_tilt(&x, &y) != ESP_OK) {
         return;
     }
     // Low-pass filter so the bubble glides instead of jittering
     s_fx += 0.2f * (x - s_fx);
     s_fy += 0.2f * (y - s_fy);
-    s_fz += 0.2f * (z - s_fz);
 
-    float roll = atan2f(s_fx, s_fz) * 180.0f / (float)M_PI;
-    float pitch = atan2f(s_fy, s_fz) * 180.0f / (float)M_PI;
+    // Tilt angles; positive means the right / bottom edge is lower
+    float roll = asinf(fmaxf(-1.0f, fminf(1.0f, s_fx))) * 180.0f / (float)M_PI;
+    float pitch = asinf(fmaxf(-1.0f, fminf(1.0f, s_fy))) * 180.0f / (float)M_PI;
 
-    float dx = AXIS_X * roll / DEG_FOR_MAX * MAX_OFFSET;
-    float dy = AXIS_Y * pitch / DEG_FOR_MAX * MAX_OFFSET;
+    // The bubble floats to the high side
+    float dx = -roll / DEG_FOR_MAX * MAX_OFFSET;
+    float dy = -pitch / DEG_FOR_MAX * MAX_OFFSET;
     float d = sqrtf(dx * dx + dy * dy);
     if (d > MAX_OFFSET) {
         dx *= MAX_OFFSET / d;
@@ -83,8 +82,8 @@ void app_main(void)
     lv_obj_set_style_text_color(s_readout, lv_color_white(), 0);
     lv_obj_align(s_readout, LV_ALIGN_BOTTOM_MID, 0, -40);
 
-    float x, y, z;
-    if (board_imu_read_accel(&x, &y, &z) == ESP_OK) {
+    float x, y;
+    if (board_imu_read_tilt(&x, &y) == ESP_OK) {
         lv_label_set_text(s_readout, "");
         lv_timer_create(update, 30, NULL);
     } else {
