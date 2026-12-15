@@ -3,6 +3,7 @@
 //
 // Axis directions come from board_imu_read_tilt() in common/components/board_extras.
 #include <math.h>
+#include <stdio.h>
 #include "app_core.h"
 #include "board_extras.h"
 #include "lvgl.h"
@@ -84,9 +85,19 @@ static void start(lv_obj_t *scr)
     }
 }
 
+static void glance(char *buf, size_t size)
+{
+    float x, y;
+    if (board_imu_read_tilt(&x, &y) == ESP_OK) {
+        const float g = fminf(1.0f, sqrtf(x * x + y * y));
+        snprintf(buf, size, "Tilt %.0f°", (double)(asinf(g) * 180.0f / (float)M_PI));
+    }
+}
+
 const app_t app_level = {
     .name = "Level",
     .icon = LV_SYMBOL_GPS,
     .color = 0x8BC34A,
     .start = start,
+    .glance = glance,
 };

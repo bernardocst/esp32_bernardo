@@ -6,10 +6,11 @@
 // app_timer_create(). stop() is only needed for anything else, such as
 // memory you allocated.
 //
-// The BOOT button (GPIO0) closes the running app and returns to the launcher.
+// The top (PWR) button closes the running app and returns to the launcher.
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "lvgl.h"
 
@@ -23,6 +24,9 @@ typedef struct {
     uint32_t color;   // accent colour, 0xRRGGBB
     void (*start)(lv_obj_t *screen);
     void (*stop)(void); // optional; called after the app's screen has been deleted
+    // Optional: a short live line the launcher shows under the app's name,
+    // e.g. the time or a best score. Called about once a second.
+    void (*glance)(char *buf, size_t size);
 } app_t;
 
 // Starts the hardware shared by every app: NVS, RTC/battery/IMU, the
@@ -34,6 +38,7 @@ void app_core_init(void);
 void app_core_start(lv_obj_t *home_screen, void (*on_home)(void));
 
 // Opens or closes an app. Call from LVGL context (an event or timer callback).
+// The switch is instant; the launcher draws its own transitions over it.
 void app_open(const app_t *app);
 void app_close(void);
 const app_t *app_current(void);

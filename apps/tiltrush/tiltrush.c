@@ -6,6 +6,7 @@
 // Uses the QMI8658 accelerometer (board_extras), the speaker (sfx) and NVS
 // for the best score.
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "app_core.h"
@@ -674,9 +675,20 @@ static void start(lv_obj_t *scr)
     }
 }
 
+static void glance(char *buf, size_t size)
+{
+    load_best();
+    if (g.best > 0) {
+        snprintf(buf, size, "Best %d", g.best);
+    } else {
+        snprintf(buf, size, "Tap to play");
+    }
+}
+
 const app_t app_tiltrush = {
     .name = "Tilt Rush",
     .icon = LV_SYMBOL_SHUFFLE,
     .color = 0xFFC107,
     .start = start,
+    .glance = glance,
 };

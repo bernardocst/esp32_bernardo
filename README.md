@@ -14,8 +14,9 @@ Small ESP-IDF + LVGL 9 apps for the **Waveshare ESP32-S3-Touch-AMOLED-1.75**.
 
 ## How it's organised
 
-One firmware (`firmware/`) holds a launcher and every app. Press **BOOT** to
-leave an app and return to the launcher.
+One firmware (`firmware/`) holds a launcher and every app. Press the top
+(**PWR**) button to leave an app and return to the launcher. (Holding it for
+about 10 s still powers the board off.)
 
 ```
 firmware/              the ESP-IDF project: boot code, sdkconfig, partitions

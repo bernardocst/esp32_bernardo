@@ -140,9 +140,22 @@ static void start(lv_obj_t *scr)
     app_timer_create(refresh, 1000, NULL);
 }
 
+static void glance(char *buf, size_t size)
+{
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    if (tm.tm_year < 125) {
+        snprintf(buf, size, "Not set");
+    } else {
+        strftime(buf, size, "%H:%M", &tm);
+    }
+}
+
 const app_t app_watchface = {
     .name = "Clock",
     .icon = LV_SYMBOL_BELL,
     .color = 0xFF7043,
     .start = start,
+    .glance = glance,
 };

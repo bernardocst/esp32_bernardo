@@ -1,5 +1,6 @@
 // Hello: the smallest useful app. A tap counter, plus a ring around the edge
 // of the round screen that sets the AMOLED brightness.
+#include <stdio.h>
 #include "app_core.h"
 #include "bsp/esp32_s3_touch_amoled_1_75.h"
 
@@ -56,9 +57,15 @@ static void start(lv_obj_t *scr)
     lv_obj_align(hint, LV_ALIGN_CENTER, 0, 135);
 }
 
+static void glance(char *buf, size_t size)
+{
+    snprintf(buf, size, "Light %d%%", bsp_display_brightness_get());
+}
+
 const app_t app_hello = {
     .name = "Hello",
     .icon = LV_SYMBOL_HOME,
     .color = 0x2196F3,
     .start = start,
+    .glance = glance,
 };
