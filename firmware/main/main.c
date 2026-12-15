@@ -1,4 +1,5 @@
-// Boot: start the shared hardware, then show the launcher with every app.
+// Boot: start the shared hardware, then show the watch face. Home (top
+// button) opens the launcher with every other app.
 // To add an app, create apps/<name>/ (see apps/hello) and list it below.
 #include "app_core.h"
 #include "bsp/esp32_s3_touch_amoled_1_75.h"
@@ -22,7 +23,6 @@ extern const app_t app_recorder;
 
 static const app_t *const APPS[] = {
     &app_tiltrush,
-    &app_watchface,
     &app_paint,
     &app_level,
     &app_soundboard,
@@ -53,13 +53,20 @@ static bool s_wifi_was_on, s_ble_was_on;
 static void selftest_step(lv_timer_t *t)
 {
     static size_t step;
-    const size_t apps_end = APP_COUNT * 4, panel_end = apps_end + 2, pages = 10;
+    const size_t apps_end = APP_COUNT * 4, home_end = apps_end + 4, panel_end = home_end + 2, pages = 10;
     if (step < apps_end) {
         if (step % 2 == 0) {
-            app_open(APPS[(step / 2) % APP_COUNT]);
+            app_open(APPS[(step / 2) % APP_COUNT]); // from the face or the ring
         } else {
             app_close();
         }
+    } else if (step < home_end) {
+        // The home button from the ring: face, ring, face, then an app and home again
+        if (step == apps_end + 2) {
+            app_open(&app_level);
+        }
+        app_core_home();
+        ESP_LOGI("selftest", "home -> %s", app_current() ? app_current()->name : "ring");
     } else if (step < panel_end) {
         app_core_panel_toggle();
     } else if (step == panel_end) {
@@ -98,6 +105,7 @@ static void selftest_step(lv_timer_t *t)
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                  (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+        app_open(&app_watchface);
         lv_timer_delete(t);
         return;
     }
@@ -117,6 +125,7 @@ void app_main(void)
     lv_obj_t *home = launcher_create(APPS, APP_COUNT);
     app_core_start(home, launcher_on_home);
     app_core_set_settings_app(&app_settings);
+    app_core_set_face(&app_watchface);
     if (sysconf_get()->boot_sound) {
         sfx_play_wav(startup_wav_start, startup_wav_end - startup_wav_start, 2);
     }

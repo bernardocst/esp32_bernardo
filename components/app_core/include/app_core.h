@@ -6,14 +6,18 @@
 // app_timer_create(). stop() is only needed for anything else, such as
 // memory you allocated.
 //
+// Three levels: the watch face (home), the app ring (launcher), an app.
 // Buttons and gestures, handled here for every app:
-//   top button (PWR)       close the app / turn the screen off at the launcher
+//   top button (PWR)       home: from an app or the ring go to the face;
+//                          from the face open the ring
+//   swipe up from bottom   the same as the top button
+//   swipe right from left  back: app->back() if it has one, else close the
+//                          app to the ring; from the ring to the face
 //   bottom button (BOOT)   control panel (brightness, volume, toggles)
 //   swipe down from top    control panel; swipe up on it to close
-//   swipe right from left  back: app->back() if it has one, else close the app
-//   swipe up from bottom   close the app
 // The screen turns off after the time set in Settings unless the app sets
-// keep_awake; any touch or button wakes it and is not passed on.
+// keep_awake; any touch or button wakes it and is not passed on. If it turns
+// off at the ring, it wakes on the face.
 #pragma once
 
 #include <stdbool.h>
@@ -50,6 +54,11 @@ void app_core_start(lv_obj_t *home_screen, void (*on_home)(const app_t *closed))
 
 // The app the control panel's settings button opens.
 void app_core_set_settings_app(const app_t *app);
+
+// Makes face the home screen and shows it. Without one, home is the launcher.
+void app_core_set_face(const app_t *face);
+// What the top button does: face -> ring, ring or app -> face.
+void app_core_home(void);
 
 // True while the control panel covers the screen (games should pause).
 bool app_core_panel_open(void);

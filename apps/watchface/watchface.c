@@ -1,4 +1,5 @@
-// Watchface: analog clock, the date and the battery level from the AXP2101.
+// Watch face, the home screen: analog clock, the date, Wi-Fi and the battery
+// level from the AXP2101. Shown at boot and by the top button.
 //
 // The system clock is set at boot by sysconf (from the PCF85063 RTC, or the
 // build time if it was never set) and kept exact over Wi-Fi; Settings > Time
@@ -7,6 +8,7 @@
 #include <string.h>
 #include "app_core.h"
 #include "board_extras.h"
+#include "net.h"
 #include "lvgl.h"
 
 static lv_obj_t *s_scale, *s_hour, *s_min, *s_sec, *s_date, *s_batt;
@@ -26,12 +28,13 @@ static void refresh(lv_timer_t *t)
     strftime(buf, sizeof(buf), "%a %d %b", &tm);
     lv_label_set_text(s_date, buf);
 
-    if (s_ticks++ % 10 == 0) { // battery every 10 s
+    if (s_ticks++ % 5 == 0) { // status every 5 s
+        const char *wifi = net_state() == NET_CONNECTED ? LV_SYMBOL_WIFI "  " : "";
         int pct = board_battery_percent();
         if (pct < 0) {
-            lv_label_set_text(s_batt, "USB");
+            lv_label_set_text_fmt(s_batt, "%sUSB", wifi);
         } else {
-            lv_label_set_text_fmt(s_batt, "%s %d%%",
+            lv_label_set_text_fmt(s_batt, "%s%s %d%%", wifi,
                                   board_battery_charging() ? LV_SYMBOL_CHARGE : LV_SYMBOL_BATTERY_FULL, pct);
         }
     }

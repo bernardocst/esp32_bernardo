@@ -32,6 +32,7 @@ static const char *TAG = "app_core";
 
 static lv_obj_t *s_home;
 static void (*s_on_home)(const app_t *closed);
+static const app_t *s_face; // the watch face: shown at boot and by home
 static const app_t *s_app;
 static const app_t *s_settings;
 static lv_timer_t *s_timers[MAX_TIMERS];
@@ -183,6 +184,9 @@ static void sleep_screen(void)
     panel_close();
     s_asleep = true;
     bsp_display_brightness_set(0);
+    if (s_face && !s_app) {
+        app_open(s_face); // wake up on the face, not the app ring
+    }
     if (!s_shield) {
         s_shield = lv_obj_create(lv_layer_sys());
         lv_obj_remove_style_all(s_shield);
@@ -213,21 +217,61 @@ static void ui_sound(const sfx_note_t *n, size_t count)
     }
 }
 
+static void close_app(bool notify);
+
+// Three levels: the face (home), the app ring, and an app.
+static bool at_face(void)
+{
+    return s_face && s_app == s_face;
+}
+
+static void show_face(void)
+{
+    if (!s_face || at_face()) {
+        return;
+    }
+    close_app(false);
+    app_open(s_face);
+}
+
+static void show_ring(void)
+{
+    if (at_face()) {
+        close_app(true); // the launcher animates in
+    }
+}
+
+static bool has_somewhere_to_go(void)
+{
+    return panel_is_open() || !at_face();
+}
+
 static void go_back(void)
 {
     if (panel_is_open()) {
         panel_close();
+    } else if (at_face()) {
+        // nothing behind the face
     } else if (s_app && !(s_app->back && s_app->back())) {
-        app_close();
+        app_close(); // to the ring, where the app was opened from
+    } else if (!s_app) {
+        show_face();
     }
 }
 
+// Home: from an app or the ring go to the face; from the face open the ring
 static void go_home(void)
 {
     if (panel_is_open()) {
         panel_close();
-    } else if (s_app) {
-        app_close();
+    } else if (!s_face) {
+        if (s_app) {
+            app_close();
+        }
+    } else if (at_face()) {
+        show_ring();
+    } else {
+        show_face();
     }
 }
 
@@ -261,8 +305,8 @@ static void poll_buttons(void)
         if (s_asleep) {
             wake();
             delete_shield();
-        } else if (!panel_is_open() && !s_app) {
-            sleep_screen(); // already home: the button turns the screen off
+        } else if (!s_face && !panel_is_open() && !s_app) {
+            sleep_screen(); // no face: at the launcher the button turns the screen off
         } else {
             go_home();
         }
@@ -332,16 +376,14 @@ static void poll_gesture(void)
     lv_indev_wait_release(s_touch); // whatever was under the finger gets PRESS_LOST
 
     if (fired == EDGE_LEFT) {
-        if (panel_is_open() || s_app) {
+        if (has_somewhere_to_go()) {
             ui_sound(SND_SWIPE, 1);
         }
         go_back();
     } else if (fired == EDGE_TOP) {
         panel_open();
     } else {
-        if (panel_is_open() || s_app) {
-            ui_sound(SND_SWIPE, 1);
-        }
+        ui_sound(SND_SWIPE, 1);
         go_home();
     }
 }
@@ -367,6 +409,19 @@ void app_core_start(lv_obj_t *home_screen, void (*on_home)(const app_t *closed))
     }
     lv_screen_load(home_screen);
     lv_timer_create(poll, POLL_MS, NULL);
+}
+
+void app_core_home(void)
+{
+    go_home();
+}
+
+void app_core_set_face(const app_t *face)
+{
+    s_face = face;
+    if (face && !s_app) {
+        app_open(face);
+    }
 }
 
 void app_core_set_settings_app(const app_t *app)
@@ -400,7 +455,13 @@ static void on_app_screen_deleted(lv_event_t *e)
 
 void app_open(const app_t *app)
 {
-    if (s_app || !app) {
+    if (!app || s_app == app) {
+        return;
+    }
+    if (at_face()) {
+        close_app(false); // apps open over the face's place, not on top of it
+    }
+    if (s_app) {
         return;
     }
     ESP_LOGI(TAG, "Opening %s", app->name);

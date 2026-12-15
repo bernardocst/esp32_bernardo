@@ -16,20 +16,22 @@ Small ESP-IDF + LVGL 9 apps for the **Waveshare ESP32-S3-Touch-AMOLED-1.75**.
 
 One firmware (`firmware/`) holds a launcher and every app.
 
-The home screen is the **Orbit** launcher: apps sit on a ring you spin with
+The home screen is the **watch face**. The top button (or a swipe up from
+the bottom) opens the **Orbit** launcher: apps sit on a ring you spin with
 your finger like a watch bezel; the one at 12 o'clock shows large in the
 centre with a live line (the time, a best score). Tap it to open.
 
 | Control | Does |
 |---|---|
-| Top button (**PWR**) | Leave the app. At the launcher, turn the screen off. Hold ~10 s: power off |
+| Top button (**PWR**) | Home: from an app or the launcher, the watch face; from the face, the launcher. Hold ~10 s: power off |
 | Bottom button (**BOOT**) | Control panel: brightness and volume arcs, Wi-Fi, Bluetooth, mute, settings |
 | Swipe down from the top edge | Control panel (swipe up on it to close) |
-| Swipe right from the left edge | Back (a level up in Settings, otherwise leave the app) |
-| Swipe up from the bottom edge | Leave the app |
+| Swipe right from the left edge | Back: a level up in Settings, otherwise to the launcher; from the launcher to the face |
+| Swipe up from the bottom edge | The same as the top button |
 
 The screen turns off after the time set in Settings (30 s by default); a touch
-or a button wakes it without doing anything else. Tilt Rush and Level keep it on.
+or a button wakes it without doing anything else. If it turned off at the
+launcher it wakes on the face. Tilt Rush and Level keep it on.
 
 ```
 firmware/              the ESP-IDF project: boot code, sdkconfig, partitions
@@ -37,7 +39,7 @@ apps/<name>/           one folder per app, each a small component
 components/
   app_core/            the app contract, open/close, buttons, gestures,
                        screen sleep, control panel
-  launcher/            the home screen
+  launcher/            the app ring (Orbit)
   sysconf/             settings saved in flash, time zones, system time
   storage/             microSD card (mounted at /sdcard, never formatted)
   ui_kit/              shared list/row widgets and the zoom keyboard for app pages
