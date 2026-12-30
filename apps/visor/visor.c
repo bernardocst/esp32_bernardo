@@ -1,5 +1,6 @@
 // Visor: mapa, velocidade (GPS do iPhone via GPS2IP), limite e radares.
 // Só mostra dados reais: sem GPS ou sem cadastro, aparece "--".
+// Ruas e limites: baixados do OpenStreetMap conforme você anda (nada no SD).
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,16 +9,36 @@
 #include "net.h"
 #include "esp_netif.h"
 #include "lwip/sockets.h"
+#include "esp_heap_caps.h"
+#include "esp_http_client.h"
+#include "esp_crt_bundle.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #define PORTA 11123          // porta do GPS2IP
 #define MAX_RASTRO 300
 #define M_POR_PX 1.5f
 #define RAD 0.0174533f
 
-typedef struct { float lat1, lon1, lat2, lon2; } rua_t;
+typedef struct { float lat1, lon1, lat2, lon2; short limite; } rua_t;
 typedef struct { float lat, lon; short limite, sentido; } ponto_t;
 
-#include "dados.h"   // gerado pelo preparar.py
+#include "dados.h"
+
+#define BLOCO 0.02      // lado do bloco de mapa, em graus (~2 km)
+#define N_BLOCOS 8      // blocos guardados na memoria (PSRAM)
+#define MAX_SEG 9000
+#define MAX_JSON (2 * 1024 * 1024)
+typedef struct {
+    long i, j;
+    int n;
+    uint32_t uso;
+    volatile int estado;   // 0 vazio, 1 baixando, 2 pronto
+    rua_t *ruas;
+} bloco_t;
+static bloco_t blocos[N_BLOCOS];
+static bloco_t *volatile pedido;
+static volatile int novidade;
 
 static int n_rastro;
 static float rastro[MAX_RASTRO][2];
@@ -38,15 +59,128 @@ static float dif(float a, float b) {
     return d > 180 ? 360 - d : d;
 }
 
+static int extrair(char *json, rua_t *v) {
+    int n = 0;
+    char *via = strstr(json, "\"way\"");
+    while (via && n < MAX_SEG) {
+        char *prox = strstr(via + 5, "\"way\"");
+        if (prox) prox[-1] = 0;   // isola esta via
+        int lim = 0;
+        char *p = strstr(via, "\"maxspeed\":");
+        if (p) { p += 11; while (*p == ' ' || *p == '"') p++; lim = atoi(p); }
+        float la0 = 0, lo0 = 0;
+        for (p = strstr(via, "\"lat\":"); p && n < MAX_SEG; p = strstr(p + 6, "\"lat\":")) {
+            char *q = strstr(p, "\"lon\":");
+            if (!q) break;
+            float la = atof(p + 6), lo = atof(q + 6);
+            if (la0 != 0) v[n++] = (rua_t){ la0, lo0, la, lo, lim };
+            la0 = la; lo0 = lo;
+        }
+        via = prox;
+    }
+    return n;
+}
+
+static bool baixar(bloco_t *b, char *json) {
+    char q[360], corpo[800] = "data=";
+    snprintf(q, sizeof q, "[out:json][timeout:25];way[highway~\"^(motorway|trunk|primary|secondary|"
+             "tertiary|unclassified|residential|living_street)(_link)?$\"](%.4f,%.4f,%.4f,%.4f);out tags geom qt;",
+             b->i * BLOCO, b->j * BLOCO, (b->i + 1) * BLOCO, (b->j + 1) * BLOCO);
+    int k = 5;
+    for (const char *c = q; *c && k < (int)sizeof corpo - 4; c++) {
+        if (*c == '&' || *c == '+' || *c == '%' || *c == '=' || *c == ' ')
+            k += sprintf(corpo + k, "%%%02X", (unsigned char)*c);
+        else corpo[k++] = *c;
+    }
+    corpo[k] = 0;
+    esp_http_client_config_t cfg = {
+        .url = "https://overpass-api.de/api/interpreter",
+        .method = HTTP_METHOD_POST,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .user_agent = "visor-veicular/1.0",
+        .timeout_ms = 30000,
+    };
+    esp_http_client_handle_t h = esp_http_client_init(&cfg);
+    if (!h) return false;
+    esp_http_client_set_header(h, "Content-Type", "application/x-www-form-urlencoded");
+    bool ok = false;
+    if (esp_http_client_open(h, k) == ESP_OK && esp_http_client_write(h, corpo, k) == k) {
+        esp_http_client_fetch_headers(h);
+        if (esp_http_client_get_status_code(h) == 200) {
+            int total = 0, r = 0;
+            while (total < MAX_JSON - 1 && (r = esp_http_client_read(h, json + total, MAX_JSON - 1 - total)) > 0)
+                total += r;
+            json[total] = 0;
+            ok = r == 0 && esp_http_client_is_complete_data_received(h);
+        }
+    }
+    esp_http_client_cleanup(h);
+    return ok;
+}
+
+// roda separada da tela, para o download nao travar nada
+static void tarefa_mapa(void *arg) {
+    for (;;) {
+        bloco_t *b = pedido;
+        if (!b) { vTaskDelay(pdMS_TO_TICKS(300)); continue; }
+        char *json = heap_caps_malloc(MAX_JSON, MALLOC_CAP_SPIRAM);
+        bool ok = json && baixar(b, json);
+        if (ok) b->n = extrair(json, b->ruas);
+        free(json);
+        b->estado = ok ? 2 : 0;
+        novidade++;
+        if (!ok) vTaskDelay(pdMS_TO_TICKS(30000));   // nao insiste no servidor
+        pedido = NULL;
+    }
+}
+
+// garante os blocos num raio de ~400 m; um download por vez
+static void pedir_blocos(void) {
+    static const float D[5][2] = {{0, 0}, {.0036f, .0036f}, {.0036f, -.0036f}, {-.0036f, .0036f}, {-.0036f, -.0036f}};
+    for (int c = 0; c < 5; c++) {
+        long i = floor((lat + D[c][0]) / BLOCO), j = floor((lon + D[c][1]) / BLOCO);
+        bloco_t *achado = NULL, *velho = NULL;
+        for (int k = 0; k < N_BLOCOS; k++) {
+            bloco_t *b = &blocos[k];
+            if (b->estado && b->i == i && b->j == j) achado = b;
+            else if (b->ruas && b->estado != 1 && (!velho || b->uso < velho->uso)) velho = b;
+        }
+        if (achado) achado->uso = lv_tick_get();
+        else if (!pedido && velho) {
+            velho->i = i; velho->j = j; velho->uso = lv_tick_get();
+            velho->estado = 1;
+            pedido = velho;
+        }
+    }
+}
+
+static bool perto(const rua_t *r, float m) {
+    return fminf(r->lat1, r->lat2) - m <= lat && fmaxf(r->lat1, r->lat2) + m >= lat &&
+           fminf(r->lon1, r->lon2) - m <= lon && fmaxf(r->lon1, r->lon2) + m >= lon;
+}
+
 static void procurar(void) {
-    float x, y, menor = 40;
+    float x, y, menor = 25;
     limite = 0;
-    for (int k = 0; k < N_LIMITES; k++) {
-        const ponto_t *p = &LIMITES[k];
-        if (p->sentido >= 0 && rumo >= 0 && dif(rumo, p->sentido) > 45) continue;
-        metros(p->lat, p->lon, &x, &y);
-        float d = hypotf(x, y);
-        if (d < menor) { menor = d; limite = p->limite; }
+    for (int b = 0; b < N_BLOCOS; b++) {
+        if (blocos[b].estado != 2) continue;
+        for (int k = 0; k < blocos[b].n; k++) {
+            const rua_t *r = &blocos[b].ruas[k];
+            if (!perto(r, 0.0005f)) continue;
+            float ax, ay, bx, by;
+            metros(r->lat1, r->lon1, &ax, &ay);
+            metros(r->lat2, r->lon2, &bx, &by);
+            float dx = bx - ax, dy = by - ay, c2 = dx * dx + dy * dy;
+            float p = c2 > 0 ? fminf(1, fmaxf(0, -(ax * dx + ay * dy) / c2)) : 0;
+            float d = hypotf(ax + p * dx, ay + p * dy);
+            if (d >= menor) continue;
+            if (rumo >= 0) {   // ignora ruas transversais
+                float a = dif(rumo, atan2f(dx, dy) / RAD);
+                if (a > 35 && a < 145) continue;
+            }
+            menor = d;
+            limite = r->limite;
+        }
     }
     radar_dist = -1;
     menor = 500;
@@ -157,10 +291,15 @@ static void desenhar(lv_event_t *e) {
     lv_layer_t *layer = lv_event_get_layer(e);
     lv_area_t a;
     lv_obj_get_coords(lv_event_get_target_obj(e), &a);
-    for (int k = 0; k < N_RUAS; k++)
-        // descarta logo o que esta longe da tela (~450 m)
-        if (fabsf(RUAS[k].lat1 - lat) < 0.004f && fabsf(RUAS[k].lon1 - lon) < 0.004f)
-            risco(layer, &a, RUAS[k].lat1, RUAS[k].lon1, RUAS[k].lat2, RUAS[k].lon2, 0x555555, 4);
+    for (int b = 0; b < N_BLOCOS; b++) {
+        if (blocos[b].estado != 2) continue;
+        for (int k = 0; k < blocos[b].n; k++) {
+            const rua_t *r = &blocos[b].ruas[k];
+            // descarta logo o que esta longe da tela (~450 m)
+            if (perto(r, 0.004f))
+                risco(layer, &a, r->lat1, r->lon1, r->lat2, r->lon2, 0x555555, 4);
+        }
+    }
     for (int k = 1; k < n_rastro; k++)
         risco(layer, &a, rastro[k - 1][0], rastro[k - 1][1], rastro[k][0], rastro[k][1], 0x2196F3, 8);
     for (int k = 0; k < N_RADARES; k++)   // radar: ponto amarelo
@@ -172,7 +311,7 @@ static void desenhar(lv_event_t *e) {
 static void atualizar(lv_timer_t *t) {
     ler_gps();
     bool ok = ultimo_fix && lv_tick_elaps(ultimo_fix) < 3000;
-    if (ok) procurar();
+    if (ok) { pedir_blocos(); procurar(); }
     else { limite = 0; radar_dist = -1; }
 
     if (ok) lv_label_set_text_fmt(l_vel, "%d km/h", vel);
@@ -182,18 +321,20 @@ static void atualizar(lv_timer_t *t) {
 
     if (net_state() != NET_CONNECTED) lv_label_set_text(l_info, "Conecte o Wi-Fi");
     else if (!ok) lv_label_set_text(l_info, "Sem GPS");
-    else if (!N_RUAS) lv_label_set_text(l_info, "Sem mapa: rode preparar.py");
     else if (radar_dist >= 0 && radar_lim)
         lv_label_set_text_fmt(l_info, "Radar %d a %d m", radar_lim, radar_dist);
     else if (radar_dist >= 0) lv_label_set_text_fmt(l_info, "Radar a %d m", radar_dist);
-    else lv_label_set_text(l_info, "");
+    else lv_label_set_text(l_info, pedido ? "Baixando mapa..." : "");
 
     int max = limite;
     if (radar_dist >= 0 && radar_lim && (!max || radar_lim < max)) max = radar_lim;
     bool pisca = ok && max && vel > max && (lv_tick_get() / 400) % 2 == 0;
     lv_obj_set_flag(borda, LV_OBJ_FLAG_HIDDEN, !pisca);
-    static uint32_t desenhado;   // so redesenha quando chega posicao nova
-    if (desenhado != ultimo_fix) { desenhado = ultimo_fix; lv_obj_invalidate(mapa); }
+    static uint32_t desenhado;   // so redesenha com posicao ou mapa novo
+    static int mapa_visto;
+    if (desenhado != ultimo_fix || mapa_visto != novidade) {
+        desenhado = ultimo_fix; mapa_visto = novidade; lv_obj_invalidate(mapa);
+    }
 }
 
 static lv_obj_t *caixa(lv_obj_t *pai, int w, int h, int y) {
@@ -218,6 +359,12 @@ static lv_obj_t *texto(lv_obj_t *pai, const lv_font_t *fonte, uint32_t cor, uint
 
 static void start(lv_obj_t *scr) {
     ultimo_fix = 0; n_rastro = 0; rumo = -1;
+    static bool iniciado;   // o mapa baixado fica guardado ate desligar
+    if (!iniciado) {
+        for (int k = 0; k < N_BLOCOS; k++)
+            blocos[k].ruas = heap_caps_malloc(MAX_SEG * sizeof(rua_t), MALLOC_CAP_SPIRAM);
+        iniciado = xTaskCreate(tarefa_mapa, "mapa", 10240, NULL, 3, NULL) == pdPASS;
+    }
     lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
     mapa = caixa(scr, 466, 466, 0);
