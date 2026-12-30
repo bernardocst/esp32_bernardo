@@ -21,7 +21,9 @@ extern const app_t app_settings;
 extern const app_t app_files;
 extern const app_t app_recorder;
 
+extern const app_t app_visor;
 static const app_t *const APPS[] = {
+    &app_visor,
     &app_tiltrush,
     &app_paint,
     &app_level,
